@@ -75,58 +75,64 @@ pip install -r requirements-api.txt
 | Script | Input cần có | Nguồn |
 |---|---|---|
 | 01 | `data/processed/test_3class.parquet` | do `scripts/prepare_3class_dataset.py` tạo |
-| 02 | `data/processed/news_with_probs.parquet` | **CHƯA CÓ** — cần chạy inference PhoBERT trên toàn bộ corpus lịch sử rồi aggregate theo ngày |
+| 02 | `data/processed/news_with_probs.parquet` | **CHƯA CÓ** — chạy `scripts/00a_generate_news_probs.py` (xem mục dưới) |
 | 02 | `data/processed/banking_with_sentiment_vietstock.parquet` | đã có (do `k4_refresh_vietstock.py` tạo) |
 | 03 | `data/processed/banking_with_sentiment_vietstock.parquet` | đã có |
 | 04 | tương tự 03 | đã có |
 | 05 | tương tự 03 | đã có |
 | 06 | tương tự 03 | đã có |
-| 07 | `data/processed/macro.parquet` (cột: date, vnindex_close, foreign_net_buy_banking, vix, dxy_close, usd_vnd, vnindex_volume) | **CHƯA CÓ** — cần `scripts/fetch_macro.py` hoặc tự điền |
+| 07 | `data/processed/macro.parquet` (cột: date, vnindex_close, foreign_net_buy_banking, vix, dxy_close, usd_vnd, vnindex_volume) | **CHƯA CÓ** — chạy `scripts/00b_generate_macro.py` (xem mục dưới) |
 | 08 | `data/processed/vnindex.parquet` (cột: date, vnindex_close) | **CHƯA CÓ** — có thể sinh từ basket banking (script tự fallback) |
 | 09 | input chính + cột `s_model` (từ script 02) | phụ thuộc 02 |
 
 ### Sinh `news_with_probs.parquet` (bắt buộc cho script 02)
 
-```python
-# pseudo-code, chạy bằng notebook hoặc script riêng
-import pandas as pd, numpy as np
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
-import torch
+Chạy `scripts/00a_generate_news_probs.py` — script tự tìm file news và model ở các
+vị trí phổ biến, chỉ định lại nếu đặt chỗ khác.
 
-model = AutoModelForSequenceClassification.from_pretrained("path/to/phobert_fse")
-tok = AutoTokenizer.from_pretrained("vinai/phobert-base-v2")
-model.eval()
-
-news = pd.read_parquet("data/processed/news_history.parquet")
-probs = []
-for batch in chunks(news["text"].tolist(), 32):
-    inputs = tok(batch, return_tensors="pt", truncation=True, max_length=256, padding=True)
-    with torch.no_grad():
-        logits = model(**inputs).logits
-        probs.append(torch.softmax(logits, dim=-1).numpy())
-news["probs"] = np.concatenate(probs).tolist()
-news.to_parquet("data/processed/news_with_probs.parquet")
+```bash
+python scripts/00a_generate_news_probs.py \
+    --news-path  data/processed/news_history.parquet \
+    --model-path models/phobert_fse \
+    --tokenizer  vinai/phobert-base-v2 \
+    --output     data/processed/news_with_probs.parquet \
+    --batch-size 32 --max-length 256 --device cuda
 ```
+
+Tự động phát hiện:
+- **Cột text**: thử `text`, `content`, `body`, `title`, `headline`, `summary`.
+- **Cột date**: thử `date`, `datetime`, `published_at`, `time`, `timestamp`, `ngay`.
+- **Model**: nếu không truyền `--model-path`, tìm ở `models/phobert_fse`,
+  `models/phobert_sentiment`, `checkpoints/phobert_fse`.
+
+Yêu cầu: `pip install torch transformers pandas pyarrow tqdm`.
+
+Smoke test (chỉ chạy 100 bài đầu): `--limit 100`.
 
 ### Sinh `macro.parquet` (bắt buộc cho script 07)
 
-3 biến required: `vnindex_close`, `foreign_net_buy_banking`, `vnindex_volume`.
-Các biến khác (vix, dxy_close, usd_vnd) optional — nếu thiếu, partial corr vẫn chạy
-nhưng chỉ controls required.
+Chạy `scripts/00b_generate_macro.py` — gộp VN-INDEX + foreign flows thành một
+file `macro.parquet` với các cột required.
 
-```python
-# pseudo-code
-import pandas as pd
-# VNINDEX: từ scripts/fetch_price_vietstock.py (đã có)
-# Foreign net buying: từ data/processed/foreign_flows.parquet nếu đã crawl
-macro = pd.DataFrame({
-    "date": trading_days,
-    "vnindex_close": vnindex_close_series,
-    "vnindex_volume": vnindex_volume_series,
-    "foreign_net_buy_banking": foreign_net_buy_banking_series,
-})
-macro.to_parquet("data/processed/macro.parquet")
+```bash
+python scripts/00b_generate_macro.py \
+    --vnindex-path data/processed/vnindex_history.parquet \
+    --foreign-path data/processed/foreign_flows.parquet \
+    --output       data/processed/macro.parquet
 ```
+
+3 biến **required**: `vnindex_close`, `foreign_net_buy_banking`, `vnindex_volume`.
+Các biến khác (`vix`, `dxy_close`, `usd_vnd`) **optional** — script tự detect file
+`data/processed/external_macro.parquet` nếu có rồi merge vào. Thiếu thì partial
+corr vẫn chạy nhưng chỉ với controls required.
+
+Tự động phát hiện:
+- **VN-INDEX**: cột close từ `vnindex_close`, `close`, `adj_close`, `price`, `last`;
+  cột volume từ `vnindex_volume`, `volume`, `vol`, `kl`.
+- **Foreign**: tìm cột có chứa từ khóa `bank`/`ngan_hang` + `net`/`mua`/`rr`
+  → dùng làm `foreign_net_buy_banking`.
+
+Yêu cầu: chỉ cần `pip install pandas pyarrow` (không cần torch).
 
 ## Lệnh chạy nhanh
 

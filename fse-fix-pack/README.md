@@ -10,7 +10,7 @@ fse-fix-pack/
 ├── README.md                       ← file này
 ├── INTEGRATION_NOTES.md            ← hướng dẫn tích hợp vào repo gốc
 ├── requirements-additional.txt     ← phụ thuộc Python thêm vào
-├── run_all.sh                      ← chạy tuần tự toàn bộ 9 script
+├── run_all.sh                      ← chạy tuần tự toàn bộ 11 script (00a, 00b + 01–09)
 ├── config/
 │   ├── macro_controls.yaml         ← cấu hình biến macro cho partial corr
 │   └── events.yaml                 ← cấu hình 7 event study
@@ -23,6 +23,8 @@ fse-fix-pack/
 │   ├── garch_x.py                  ← EGARCH-X / GJR-GARCH-X
 │   └── partial_corr.py             ← partial corr + incremental R²
 ├── scripts/
+│   ├── 00a_generate_news_probs.py  ← sinh news_with_probs.parquet (cho script 02)
+│   ├── 00b_generate_macro.py       ← sinh macro.parquet (cho script 07)
 │   ├── 01_evaluate_model.py        ← F1, confusion matrix, kappa
 │   ├── 02_compare_sentiments.py    ← PhoBERT vs Gemini S_t
 │   ├── 03_robustness_battery.py    ← bootstrap CI + subsample + breaks
@@ -36,10 +38,12 @@ fse-fix-pack/
     └── depth_extensions.md         ← phương pháp luận + citations
 ```
 
-## Tổng quan 9 script
+## Tổng quan 11 script
 
 | # | Script | Trả lời câu hỏi | Tier |
 |---|---|---|---|
+| 00a | generate_news_probs | Sinh `news_with_probs.parquet` từ PhoBERT trên corpus lịch sử | 0 — data prep |
+| 00b | generate_macro | Gộp VN-INDEX + foreign flows thành `macro.parquet` | 0 — data prep |
 | 01 | evaluate_model | F1-macro thật của PhoBERT là bao nhiêu? (lấp placeholder 0.XX) | 1 — bắt buộc |
 | 02 | compare_sentiments | PhoBERT và Gemini có tương quan không? Có cùng dự báo tương quan không? | 1 — bắt buộc |
 | 03 | robustness_battery | Bảng 8 cặp có ổn định qua subsample và bootstrap CI không? | 1 — bắt buộc |
@@ -70,12 +74,14 @@ bash run_all.sh
 ## Thứ tự chạy
 
 ```
-01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09
-              (03-09 có thể chạy song song nếu đủ tài nguyên)
+00a → 00b → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09
+                (03-09 có thể chạy song song nếu đủ tài nguyên)
 ```
 
 **Lý do thứ tự:**
-- `01` phải chạy trước để có F1 thật, và để sinh probs cho `02`
+- `00a` sinh `news_with_probs.parquet` (input cho `02`)
+- `00b` sinh `macro.parquet` (input cho `07`)
+- `01` phải chạy trước để có F1 thật
 - `02` sinh `s_model` cột (S_t từ PhoBERT), dùng ở `09`
 - `03` độc lập nhưng nên chạy sau khi đã có bảng tương quan chính
 - `04`–`09` độc lập với nhau
