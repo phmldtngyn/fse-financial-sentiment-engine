@@ -87,50 +87,71 @@ pip install -r requirements-api.txt
 
 ### Sinh `news_with_probs.parquet` (bắt buộc cho script 02)
 
-Chạy `scripts/00a_generate_news_probs.py` — script tự tìm file news và model ở các
-vị trí phổ biến, chỉ định lại nếu đặt chỗ khác.
+Chạy `scripts/00a_generate_news_probs.py` — script dùng đúng `FSEModel` class và
+checkpoint `checkpoints/fse_sft/best.pt` của repo (KHÔNG dùng
+`AutoModelForSequenceClassification`).
 
 ```bash
-python scripts/00a_generate_news_probs.py \
-    --news-path  data/processed/news_history.parquet \
-    --model-path models/phobert_fse \
-    --tokenizer  vinai/phobert-base-v2 \
-    --output     data/processed/news_with_probs.parquet \
-    --batch-size 32 --max-length 256 --device cuda
+python scripts/00a_generate_news_probs.py --news-path texts_with_dates.csv --ckpt checkpoints/fse_sft/best.pt --backbone VinAI/phobert-base-v2 --output data/processed/news_with_probs.parquet --batch-size 32 --max-length 256 --device cuda
 ```
+
+Default (không truyền flags):
+- `--news-path`: tự tìm `texts_with_dates.csv` ở root → `data/processed/news_history.parquet` → `data/raw/news.*`
+- `--ckpt`: `checkpoints/fse_sft/best.pt`
+- `--backbone`: `VinAI/phobert-base-v2`
+
+Nếu `best.pt` không ở `checkpoints/fse_sft/`, tìm ở `checkpoints/fse_sft/selected/best.pt`
+hoặc `checkpoints/fse_sft/seed42/best.pt`, truyền lại `--ckpt`.
 
 Tự động phát hiện:
 - **Cột text**: thử `text`, `content`, `body`, `title`, `headline`, `summary`.
 - **Cột date**: thử `date`, `datetime`, `published_at`, `time`, `timestamp`, `ngay`.
-- **Model**: nếu không truyền `--model-path`, tìm ở `models/phobert_fse`,
-  `models/phobert_sentiment`, `checkpoints/phobert_fse`.
+- **BOM UTF-8** trong CSV: tự xử lý (`encoding='utf-8-sig'`).
+- **best.pt format**: chịu cả state_dict trực tiếp lẫn `{'state_dict': ...}`.
+
+Output: cột `probs` là list `[neg, neu, pos]` per article (class labels 0/1/2
+theo `src/models/fse_model.py`). Script 02 đọc cột này đúng format.
 
 Yêu cầu: `pip install torch transformers pandas pyarrow tqdm`.
 
 Smoke test (chỉ chạy 100 bài đầu): `--limit 100`.
 
-### Sinh `macro.parquet` (bắt buộc cho script 07)
+### Sinh `macro.parquet` (OPTIONAL cho script 07)
 
-Chạy `scripts/00b_generate_macro.py` — gộp VN-INDEX + foreign flows thành một
-file `macro.parquet` với các cột required.
+**Quan trọng:** script 07 (`partial_correlation.py`) **gracefully handle** missing
+`macro.parquet` — nếu file không có, script chạy partial correlation KHÔNG controls
+(= Pearson thường). Bạn vẫn có kết quả cho sentiment ↔ return, chỉ không partial out
+được hiệu ứng thị trường chung.
 
+Repo hiện tại **KHÔNG có sẵn**:
+- File VN-INDEX daily close + volume (`data/processed/vnindex_*.parquet`)
+- File foreign net buy banking (`data/processed/foreign_flows.*`)
+
+`scripts/fetch_price_vietstock.py` của repo chỉ fetch **banking stocks** (ABB, ACB,
+BID, ... 25 ticker) — KHÔNG fetch VN-INDEX. Banking basket avg_close KHÔNG thể dùng
+làm proxy VN-INDEX cho partial corr vì nó trùng với target `avg_return` (circular).
+
+**2 lựa chọn:**
+
+**Lựa chọn A — Skip 00b, script 07 chạy Pearson fallback:**
 ```bash
-python scripts/00b_generate_macro.py \
-    --vnindex-path data/processed/vnindex_history.parquet \
-    --foreign-path data/processed/foreign_flows.parquet \
-    --output       data/processed/macro.parquet
+# Bỏ qua 00b, chạy thẳng 07:
+python scripts/07_partial_correlation.py
+# Output: partial corr không controls (= Pearson), vẫn có kết quả sentiment ↔ return
+```
+
+**Lựa chọn B — Crawl VN-INDEX + foreign flows rồi chạy 00b:**
+```bash
+# 1. Crawl VN-INDEX (cần script riêng, vd CafeF/VietStock API cho ticker VNINDEX)
+# 2. Crawl foreign net buy banking (trang foreign buy/sell của VietStock)
+# 3. Lưu thành data/processed/vnindex_history.parquet + foreign_flows.parquet
+# 4. Chạy:
+python scripts/00b_generate_macro.py --vnindex-path data/processed/vnindex_history.parquet --foreign-path data/processed/foreign_flows.parquet --output data/processed/macro.parquet
 ```
 
 3 biến **required**: `vnindex_close`, `foreign_net_buy_banking`, `vnindex_volume`.
 Các biến khác (`vix`, `dxy_close`, `usd_vnd`) **optional** — script tự detect file
-`data/processed/external_macro.parquet` nếu có rồi merge vào. Thiếu thì partial
-corr vẫn chạy nhưng chỉ với controls required.
-
-Tự động phát hiện:
-- **VN-INDEX**: cột close từ `vnindex_close`, `close`, `adj_close`, `price`, `last`;
-  cột volume từ `vnindex_volume`, `volume`, `vol`, `kl`.
-- **Foreign**: tìm cột có chứa từ khóa `bank`/`ngan_hang` + `net`/`mua`/`rr`
-  → dùng làm `foreign_net_buy_banking`.
+`data/processed/external_macro.parquet` nếu có rồi merge vào.
 
 Yêu cầu: chỉ cần `pip install pandas pyarrow` (không cần torch).
 

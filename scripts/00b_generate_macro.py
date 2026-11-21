@@ -219,7 +219,13 @@ def main(argv=None) -> int:
         print("ERROR: Khong tim thay data VN-INDEX. Da thu:")
         for c in VNINDEX_CANDIDATES:
             print(f"  - {c}")
-        print("Hay chay fetch_price_vietstock.py hoac truyen --vnindex-path /duong/dan/vnindex.parquet")
+        print()
+        print("LUU Y: scripts/fetch_price_vietstock.py chi fetch BANKING STOCKS (ABB, ACB, ...)")
+        print("       KHONG fetch VN-INDEX. Banking basket KHONG the lam proxy VN-INDEX")
+        print("       (circular voi target avg_return).")
+        print()
+        print(">>> BO QUA 00b: macro.parquet se khong duoc tao. Script 07 se chay")
+        print("    partial corr KHONG controls (= Pearson). Van co ket qua sentiment <-> return.")
         return 2
     log.info(
         f"VN-INDEX loaded: {len(vnindex_df)} rows, "
@@ -238,7 +244,11 @@ def main(argv=None) -> int:
         print("ERROR: Khong tim thay foreign flow data. Da thu:")
         for c in FOREIGN_CANDIDATES:
             print(f"  - {c}")
-        print("Hay chay pipeline crawl foreign flows hoac truyen --foreign-path /duong/dan/foreign.parquet")
+        print()
+        print(">>> BO QUA 00b: macro.parquet se khong duoc tao. Script 07 se chay")
+        print("    partial corr KHONG controls (= Pearson). Van co ket qua sentiment <-> return.")
+        print("    Neu muon co controls, crawl foreign net buy banking tu VietStock/CafeF,")
+        print("    luu thanh data/processed/foreign_flows.parquet, roi chay lai 00b.")
         return 2
     log.info(f"Foreign loaded: {len(foreign_df)} rows")
 
