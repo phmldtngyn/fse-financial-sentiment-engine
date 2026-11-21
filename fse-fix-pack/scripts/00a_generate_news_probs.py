@@ -133,11 +133,21 @@ def load_fse_model(ckpt: Path, backbone: str, device: str):
             f"    - checkpoints/fse_sft/seed42/best.pt"
         )
 
+    # Auto-fallback CUDA -> CPU neu torch la ban CPU-only (pip install torch mac dinh)
+    if device == "cuda" and not torch.cuda.is_available():
+        log.warning(
+            "torch.cuda.is_available() == False -> ban cai torch CPU-only. "
+            "Auto-fallback sang CPU. (De dung CUDA: cai lai torch+cu118 "
+            "hoac torch+cu121 theo huang dan pytorch.org)"
+        )
+        device = "cpu"
+
     log.info(f"Loading tokenizer: {backbone}")
     tok = AutoTokenizer.from_pretrained(backbone)
 
     log.info(f"Loading FSEModel + state_dict: {ckpt}")
     model = FSEModel(backbone)
+    # map_location=device de remap tensor tu CUDA checkpoint sang CPU neu can
     state = torch.load(ckpt, map_location=device, weights_only=True)
     # best.pt co the la state_dict truc tiep hoac {'state_dict': ...}
     if isinstance(state, dict) and "state_dict" in state and not set(state.keys()) <= set(model.state_dict().keys()):

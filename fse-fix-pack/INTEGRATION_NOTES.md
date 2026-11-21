@@ -92,13 +92,24 @@ checkpoint `checkpoints/fse_sft/best.pt` của repo (KHÔNG dùng
 `AutoModelForSequenceClassification`).
 
 ```bash
-python scripts/00a_generate_news_probs.py --news-path texts_with_dates.csv --ckpt checkpoints/fse_sft/best.pt --backbone VinAI/phobert-base-v2 --output data/processed/news_with_probs.parquet --batch-size 32 --max-length 256 --device cuda
+# Mac dinh: --device tu dong chon cuda neu torch.cuda.is_available(), nguoc lai cpu.
+python scripts/00a_generate_news_probs.py --news-path texts_with_dates.csv --ckpt checkpoints/fse_sft/best.pt --backbone VinAI/phobert-base-v2 --output data/processed/news_with_probs.parquet --batch-size 32 --max-length 256
 ```
+
+**Lưu ý CUDA:** nếu bạn cài torch CPU-only (`pip install torch` mặc định),
+`torch.cuda.is_available()` trả `False`. Script tự auto-fallback sang CPU
+ngay cả khi bạn truyền `--device cuda`. Không cần chỉnh gì. Nếu muốn chạy
+thật trên GPU, cài lại `torch+cu118` hoặc `torch+cu121` theo hướng dẫn
+`pytorch.org/get-started/locally/`.
+
+Trên CPU, 6458 bài × batch 32 × max_len 256 ≈ 10-30 phút. Smoke test trước:
+`--limit 100 --device cpu` (~1-2 phút).
 
 Default (không truyền flags):
 - `--news-path`: tự tìm `texts_with_dates.csv` ở root → `data/processed/news_history.parquet` → `data/raw/news.*`
 - `--ckpt`: `checkpoints/fse_sft/best.pt`
 - `--backbone`: `VinAI/phobert-base-v2`
+- `--device`: `cuda` nếu có CUDA, nguoc lại `cpu`
 
 Nếu `best.pt` không ở `checkpoints/fse_sft/`, tìm ở `checkpoints/fse_sft/selected/best.pt`
 hoặc `checkpoints/fse_sft/seed42/best.pt`, truyền lại `--ckpt`.
