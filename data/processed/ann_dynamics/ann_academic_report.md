@@ -1,35 +1,24 @@
-# Báo cáo Kiểm định Học thuật — ANN Sliding-Window Sentiment Dynamics (GEMINI)
+# Báo cáo Kiểm định Học thuật — ANN Sliding-Window Sentiment Dynamics v4 (GEMINI)
 
-- **Thời điểm chạy:** `2026-11-29 12:51:56`
-- **Tệp dữ liệu nguồn:** `D:\NCKH-FINTECH\FSE\fse_sentiment_index\s_t_daily_model_vs_gemini.csv`
-- **Nguồn chỉ số cảm xúc:** `gemini` (cột `S_t`)
-- **Khoảng thời gian dữ liệu:** `2016-04-22` đến `2026-04-14` (`N = 1996` phiên giao dịch)
-- **Cửa sổ mẫu hình cảm xúc:** `5` phiên (~1 tuần giao dịch)
-- **Cơ chế cập nhật thời gian:** `sliding` | `train_window = 252` phiên | `step_size = 20` phiên | `warm_start = True`
-- **Tập kiểm định Out-of-Sample (OOS):** `400` phiên (`2024-05-07` → `2026-04-14`), tổng `20` cửa sổ tái huấn luyện
-- **Backend ANN:** `torch` | Kiến trúc: Dual-Branch Coupled ANN (`pattern_latent=16`, `market_latent=32`, `hidden=[64, 32]`, `dropout=0.2`)
-
-> **Quy ước mức ý nghĩa thống kê:** `*** p < 0.01`, `** p < 0.05`, `* p < 0.10`. Toàn bộ chuẩn hóa (StandardScaler), trích xuất mẫu hình và Early Stopping đều tuân thủ nghiêm ngặt tính nhân quả (zero lookahead bias).
+- **Thời điểm chạy:** `2026-11-29 14:05:31`
+- **Tệp dữ liệu nguồn:** `D:\NCKH-FINTECH\FSE\fse_sentiment_index\s_t_daily_model_vs_gemini.csv` (`N = 1996` phiên, `2016-04-22` → `2026-04-14`)
+- **Cơ chế trượt thời gian:** `sliding` | `train_window = 500` | `step_size = 15` | `OOS = 400` phiên (`2024-05-07` → `2026-04-14`)
+- **Kiến trúc ANN v4 (`torch`):** Volatility-Regime Gated + Residual-AR + **1-Step Net-of-Cost Head (`tc=15 bps`)** + **CQR Quantile VaR 10%** (`n_ensemble=3`, `conformal_cqr=True`)
 
 ## 1. Dự báo sống cho ngày giao dịch kế tiếp (T+1)
 
-- **Ngày quan sát gần nhất (`T`):** `2026-04-14`
-- **Mẫu hình cảm xúc 1 tuần hiện tại:** `Choppy_Oscillation`
-- **Dự báo `S_{T+1}`:** `+0.2611`
-- **Dự báo lợi suất ngành ngân hàng `avg_return_{T+1}`:** `+0.0683%` (`+6.83` bps)
-- **Dự báo thanh khoản `log_volume_{T+1}`:** `19.4819`
+- **Ngày quan sát gần nhất (`T`):** `2026-04-14` | **Mẫu hình 1 tuần:** `Choppy_Oscillation`
+- **Dự báo `S_{T+1}`:** `+0.2232` | **Thanh khoản `log_volume_{T+1}`:** `19.3406`
+- **Dự báo lợi suất `avg_return_{T+1}`:** `+0.1569%` | **Khoảng CQR 80% `[q10, q50, q90]`:** `[-1.03%, +0.50%, +2.74%]`
+- **Tỷ trọng tối ưu 1-Step Net-of-Cost `w_{T+1}`:** `64.8%`
 
-## 2. Chẩn đoán kinh tế lượng chuỗi gốc (ADF Stationarity & Granger Causality)
-
-### 2.1. Kiểm định tính dừng Augmented Dickey–Fuller (ADF)
+## 2. Chẩn đoán kinh tế lượng chuỗi gốc (ADF & Granger Causality)
 
 | series | adf_stat | best_lag | stationary_verdict |
 | --- | --- | --- | --- |
 | S_t | -18.7101 | 3 | Stationary (p < 0.01) |
 | avg_return | -44.2738 | 0 | Stationary (p < 0.01) |
 | log_volume | -3.2430 | 4 | Stationary (p < 0.05) |
-
-### 2.2. Kiểm định nhân quả Granger song biến (lags 1..5)
 
 | direction | best_lag | f_stat | p_value | sig |
 | --- | --- | --- | --- | --- |
@@ -40,195 +29,259 @@
 | log_volume -> avg_return | 2 | 1.9724 | 0.1394 |  |
 | avg_return -> log_volume | 5 | 12.3496 | 0.0000 | *** |
 
-## 3. Kết quả kiểm định học thuật — Biến mục tiêu: Chỉ số cảm xúc S_t (T+1)
+## 3. Kiểm định học thuật — Biến mục tiêu: Chỉ số cảm xúc S_t (T+1)
 
 ### 3.1. Độ chính xác điểm (Point Forecast Accuracy)
 
 | model | n | rmse | mae | r2_oos | theil_u1 | theil_u2 | pearson_r | spearman_rho |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_Sliding_Full | 400 | 0.47116 | 0.37928 | -0.2497 | 0.6519 | 0.8464 | -0.0765 | -0.0759 |
-| ANN_No_Sentiment_Pattern | 400 | 0.44999 | 0.36339 | -0.1399 | 0.6283 | 0.8084 | 0.0177 | -0.0152 |
-| Ridge_Multivariate | 400 | 0.47015 | 0.37389 | -0.2443 | 0.6475 | 0.8446 | -0.0950 | -0.0861 |
-| AR_Lag5 | 400 | 0.42603 | 0.34855 | -0.0217 | 0.6618 | 0.7653 | 0.0204 | 0.0235 |
-| Naive_RW | 400 | 0.55666 | 0.43642 | -0.7444 | 0.6209 | 1.0000 | 0.1198 | 0.1042 |
-| Historical_Mean | 400 | 0.42148 | 0.34708 | 0.0000 | 0.6675 | 0.7571 | -0.0863 | -0.0578 |
+| ANN_Sliding_Full | 400 | 0.42355 | 0.34597 | 0.0045 | 0.6945 | 0.7609 | 0.0210 | 0.0433 |
+| ANN_No_Sentiment_Pattern | 400 | 0.42439 | 0.34664 | 0.0006 | 0.6871 | 0.7624 | -0.0014 | 0.0032 |
+| Ridge_Multivariate | 400 | 0.42872 | 0.34852 | -0.0199 | 0.6648 | 0.7702 | 0.0659 | 0.0447 |
+| AR_Lag5 | 400 | 0.42331 | 0.34768 | 0.0056 | 0.6826 | 0.7604 | 0.0622 | 0.0577 |
+| Naive_RW | 400 | 0.55666 | 0.43642 | -0.7195 | 0.6209 | 1.0000 | 0.1198 | 0.1042 |
+| Historical_Mean | 400 | 0.42451 | 0.34844 | 0.0000 | 0.7175 | 0.7626 | -0.0376 | -0.0516 |
 
-### 3.2. Độ chính xác xu hướng & Kiểm định định thời (Pesaran–Timmermann & Henriksson–Merton)
+### 3.2. Độ chính xác xu hướng & Kiểm định định thời (PT 1992 & HM 1981)
 
 | model | hit_rate_level | hit_rate_delta | f1_macro_dir | pt_stat | pt_pvalue | hm_skill | hm_pvalue |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_Sliding_Full | 67.00% | 67.50% | 0.6732 | 6.968 | 0.0000 | 0.3462 | 0.0000 |
-| ANN_No_Sentiment_Pattern | 69.25% | 70.50% | 0.7037 | 8.178 | 0.0000 | 0.4071 | 0.0000 |
-| Ridge_Multivariate | 70.50% | 69.50% | 0.6928 | 7.778 | 0.0000 | 0.3854 | 0.0000 |
-| AR_Lag5 | 73.75% | 69.25% | 0.6917 | 7.680 | 0.0000 | 0.3830 | 0.0000 |
+| ANN_Sliding_Full | 72.75% | 67.25% | 0.6719 | 6.885 | 0.0000 | 0.3438 | 0.0000 |
+| ANN_No_Sentiment_Pattern | 71.50% | 68.50% | 0.6846 | 7.394 | 0.0000 | 0.3694 | 0.0000 |
+| Ridge_Multivariate | 69.00% | 66.50% | 0.6643 | 6.582 | 0.0000 | 0.3285 | 0.0000 |
+| AR_Lag5 | 71.50% | 68.00% | 0.6799 | 7.215 | 0.0000 | 0.3606 | 0.0000 |
 | Naive_RW | 64.50% | 48.00% | 0.3243 | N/A | N/A | 0.0000 | 1.0000 |
-| Historical_Mean | 73.50% | 68.75% | 0.6865 | 7.476 | 0.0000 | 0.3726 | 0.0000 |
+| Historical_Mean | 73.50% | 67.50% | 0.6748 | 7.007 | 0.0000 | 0.3502 | 0.0000 |
 
-### 3.3. Kiểm định so sánh cặp mô hình (Diebold–Mariano HLN & Clark–West)
-
-_(DM > 0 & p < 0.05 hoặc CW > 0 & p < 0.05 cho thấy `ANN_Sliding_Full` vượt trội hơn benchmark có ý nghĩa thống kê)_
+### 3.3. So sánh cặp mô hình (Diebold–Mariano HLN & Clark–West)
 
 | benchmark | proposed | dm_mse_stat | dm_mse_pvalue | dm_mse_sig | dm_mae_stat | dm_mae_pvalue | dm_mae_sig | cw_stat | cw_pvalue | cw_sig |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_No_Sentiment_Pattern | ANN_Sliding_Full | -2.437 | 0.0153 | ** | -2.002 | 0.0459 | ** | 1.462 | 0.0718 | * |
-| Ridge_Multivariate | ANN_Sliding_Full | -0.089 | 0.9288 |  | -0.595 | 0.5522 |  | N/A | N/A |  |
-| AR_Lag5 | ANN_Sliding_Full | -5.072 | 0.0000 | *** | -3.663 | 0.0003 | *** | -0.751 | 0.7738 |  |
-| Naive_RW | ANN_Sliding_Full | 4.250 | 0.0000 | *** | 3.155 | 0.0017 | *** | N/A | N/A |  |
-| Historical_Mean | ANN_Sliding_Full | -5.755 | 0.0000 | *** | -4.132 | 0.0000 | *** | -1.665 | 0.9521 |  |
+| ANN_No_Sentiment_Pattern | ANN_Sliding_Full | 0.300 | 0.7641 |  | 0.238 | 0.8117 |  | 1.676 | 0.0469 | ** |
+| Ridge_Multivariate | ANN_Sliding_Full | 0.984 | 0.3257 |  | 0.528 | 0.5981 |  | N/A | N/A |  |
+| AR_Lag5 | ANN_Sliding_Full | -0.055 | 0.9558 |  | 0.410 | 0.6819 |  | 1.802 | 0.0357 | ** |
+| Naive_RW | ANN_Sliding_Full | 6.615 | 0.0000 | *** | 5.382 | 0.0000 | *** | N/A | N/A |  |
+| Historical_Mean | ANN_Sliding_Full | 0.333 | 0.7395 |  | 0.893 | 0.3727 |  | 1.599 | 0.0549 | * |
 
-### 3.4. Chẩn đoán hiệu quả dự báo & phần dư (Mincer–Zarnowitz, Ljung–Box, Jarque–Bera)
+### 3.4. Model Confidence Set (MCS — Hansen, Lunde & Nason, 2011)
+
+| model | mean_loss | mcs_pvalue | in_mcs_90 | in_mcs_95 |
+| --- | --- | --- | --- | --- |
+| AR_Lag5 | 0.179192 | 1.0000 | Yes | Yes |
+| ANN_Sliding_Full | 0.179399 | 0.9775 | Yes | Yes |
+| ANN_No_Sentiment_Pattern | 0.180105 | 0.9775 | Yes | Yes |
+| Historical_Mean | 0.180210 | 0.9775 | Yes | Yes |
+| Ridge_Multivariate | 0.183803 | 0.5813 | Yes | Yes |
+| Naive_RW | 0.309875 | 0.0000 | No | No |
+
+### 3.5. Chẩn đoán phần dư (Mincer–Zarnowitz, Ljung–Box, Jarque–Bera)
 
 | model | mz_alpha | mz_beta | mz_pvalue | lb_p_lag5 | lb_p_lag10 | jb_pvalue | skewness | excess_kurtosis |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_Sliding_Full | 0.1959 | -0.1796 | 0.0000 | 0.0011 | 0.0020 | 0.2756 | -0.092 | -0.348 |
-| ANN_No_Sentiment_Pattern | 0.1486 | 0.0464 | 0.0000 | 0.0015 | 0.0191 | 0.0415 | -0.258 | -0.341 |
-| Ridge_Multivariate | 0.2120 | -0.2402 | 0.0000 | 0.0143 | 0.0331 | 0.0044 | -0.403 | -0.057 |
-| AR_Lag5 | 0.1394 | 0.1076 | 0.0024 | 0.9354 | 0.8642 | 0.0081 | -0.287 | -0.499 |
+| ANN_Sliding_Full | 0.1386 | 0.1352 | 0.0245 | 0.0740 | 0.1579 | 0.0042 | -0.305 | -0.534 |
+| ANN_No_Sentiment_Pattern | 0.1601 | -0.0097 | 0.0122 | 0.0487 | 0.1349 | 0.0041 | -0.284 | -0.579 |
+| Ridge_Multivariate | 0.1224 | 0.2319 | 0.0001 | 0.9434 | 0.8514 | 0.0161 | -0.268 | -0.456 |
+| AR_Lag5 | 0.1136 | 0.3031 | 0.0156 | 0.9985 | 0.9317 | 0.0056 | -0.302 | -0.507 |
 | Naive_RW | 0.1397 | 0.1199 | 0.0000 | 0.0000 | 0.0000 | 0.5567 | -0.132 | -0.026 |
-| Historical_Mean | 0.7669 | -3.3339 | 0.0428 | 0.0315 | 0.0935 | 0.0046 | -0.295 | -0.544 |
+| Historical_Mean | 0.2055 | -0.3463 | 0.0082 | 0.0068 | 0.0177 | 0.0024 | -0.331 | -0.535 |
 
-## 4. Kết quả kiểm định học thuật — Biến mục tiêu: Lợi suất ngành ngân hàng avg_return (T+1)
+## 4. Kiểm định học thuật — Biến mục tiêu: Lợi suất ngành ngân hàng avg_return (T+1)
 
 ### 4.1. Độ chính xác điểm (Point Forecast Accuracy)
 
 | model | n | rmse | mae | r2_oos | theil_u1 | theil_u2 | pearson_r | spearman_rho |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_Sliding_Full | 400 | 0.01460 | 0.00931 | -0.1239 | 0.7802 | 0.7564 | -0.0105 | 0.0342 |
-| ANN_No_Sentiment_Pattern | 400 | 0.01446 | 0.00950 | -0.1030 | 0.8113 | 0.7494 | -0.0392 | -0.0989 |
-| Ridge_Multivariate | 400 | 0.01519 | 0.00997 | -0.2174 | 0.7499 | 0.7873 | -0.0028 | -0.0483 |
-| AR_Lag5 | 400 | 0.01405 | 0.00905 | -0.0411 | 0.8239 | 0.7280 | 0.0171 | -0.0567 |
-| Naive_RW | 400 | 0.01930 | 0.01259 | -0.9642 | 0.7005 | 1.0000 | 0.0145 | 0.0549 |
-| Historical_Mean | 400 | 0.01377 | 0.00859 | 0.0000 | 0.9332 | 0.7135 | -0.1106 | -0.1487 |
+| ANN_Sliding_Full | 400 | 0.01376 | 0.00869 | -0.0017 | 0.9024 | 0.7132 | 0.0241 | -0.0076 |
+| ANN_No_Sentiment_Pattern | 400 | 0.01382 | 0.00868 | -0.0104 | 0.8951 | 0.7163 | -0.0013 | -0.0268 |
+| Ridge_Multivariate | 400 | 0.01425 | 0.00939 | -0.0748 | 0.7894 | 0.7388 | 0.0281 | 0.0009 |
+| AR_Lag5 | 400 | 0.01393 | 0.00896 | -0.0265 | 0.8630 | 0.7220 | -0.0017 | -0.0169 |
+| Naive_RW | 400 | 0.01930 | 0.01259 | -0.9694 | 0.7005 | 1.0000 | 0.0145 | 0.0549 |
+| Historical_Mean | 400 | 0.01375 | 0.00859 | 0.0000 | 0.9456 | 0.7126 | -0.0241 | -0.0486 |
 
-### 4.2. Độ chính xác xu hướng & Kiểm định định thời (Pesaran–Timmermann & Henriksson–Merton)
+### 4.2. Độ chính xác xu hướng & Kiểm định định thời (PT 1992 & HM 1981)
 
 | model | hit_rate_level | hit_rate_delta | f1_macro_dir | pt_stat | pt_pvalue | hm_skill | hm_pvalue |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_Sliding_Full | 54.25% | 69.25% | 0.6925 | 7.760 | 0.0000 | 0.3876 | 0.0000 |
-| ANN_No_Sentiment_Pattern | 47.00% | 67.25% | 0.6723 | 6.916 | 0.0000 | 0.3457 | 0.0000 |
-| Ridge_Multivariate | 46.50% | 68.00% | 0.6779 | 7.160 | 0.0000 | 0.3555 | 0.0000 |
-| AR_Lag5 | 49.75% | 71.00% | 0.7097 | 8.406 | 0.0000 | 0.4202 | 0.0000 |
+| ANN_Sliding_Full | 56.00% | 71.25% | 0.7124 | 8.519 | 0.0000 | 0.4259 | 0.0000 |
+| ANN_No_Sentiment_Pattern | 56.50% | 72.25% | 0.7217 | 8.882 | 0.0000 | 0.4432 | 0.0000 |
+| Ridge_Multivariate | 51.00% | 69.25% | 0.6919 | 7.688 | 0.0000 | 0.3840 | 0.0000 |
+| AR_Lag5 | 50.50% | 69.25% | 0.6921 | 7.694 | 0.0000 | 0.3844 | 0.0000 |
 | Naive_RW | 53.50% | 52.25% | 0.3432 | N/A | N/A | 0.0000 | 1.0000 |
-| Historical_Mean | 55.50% | 72.50% | 0.7249 | 9.025 | 0.0000 | 0.4511 | 0.0000 |
+| Historical_Mean | 55.50% | 73.25% | 0.7319 | 9.288 | 0.0000 | 0.4637 | 0.0000 |
 
-### 4.3. Kiểm định so sánh cặp mô hình (Diebold–Mariano HLN & Clark–West)
-
-_(DM > 0 & p < 0.05 hoặc CW > 0 & p < 0.05 cho thấy `ANN_Sliding_Full` vượt trội hơn benchmark có ý nghĩa thống kê)_
+### 4.3. So sánh cặp mô hình (Diebold–Mariano HLN & Clark–West)
 
 | benchmark | proposed | dm_mse_stat | dm_mse_pvalue | dm_mse_sig | dm_mae_stat | dm_mae_pvalue | dm_mae_sig | cw_stat | cw_pvalue | cw_sig |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_No_Sentiment_Pattern | ANN_Sliding_Full | -0.475 | 0.6350 |  | 0.836 | 0.4034 |  | 2.424 | 0.0077 | *** |
-| Ridge_Multivariate | ANN_Sliding_Full | 1.343 | 0.1801 |  | 2.285 | 0.0229 | ** | N/A | N/A |  |
-| AR_Lag5 | ANN_Sliding_Full | -2.136 | 0.0333 | ** | -1.126 | 0.2608 |  | 1.224 | 0.1105 |  |
-| Naive_RW | ANN_Sliding_Full | 4.140 | 0.0000 | *** | 6.206 | 0.0000 | *** | N/A | N/A |  |
-| Historical_Mean | ANN_Sliding_Full | -3.171 | 0.0016 | *** | -3.606 | 0.0004 | *** | -0.113 | 0.5448 |  |
+| ANN_No_Sentiment_Pattern | ANN_Sliding_Full | 0.811 | 0.4181 |  | -0.135 | 0.8929 |  | 2.058 | 0.0198 | ** |
+| Ridge_Multivariate | ANN_Sliding_Full | 2.220 | 0.0270 | ** | 4.062 | 0.0001 | *** | N/A | N/A |  |
+| AR_Lag5 | ANN_Sliding_Full | 1.694 | 0.0910 | * | 2.505 | 0.0127 | ** | 3.273 | 0.0005 | *** |
+| Naive_RW | ANN_Sliding_Full | 4.694 | 0.0000 | *** | 7.666 | 0.0000 | *** | N/A | N/A |  |
+| Historical_Mean | ANN_Sliding_Full | -0.243 | 0.8079 |  | -1.675 | 0.0947 | * | 0.847 | 0.1985 |  |
 
-### 4.4. Chẩn đoán hiệu quả dự báo & phần dư (Mincer–Zarnowitz, Ljung–Box, Jarque–Bera)
+### 4.4. Model Confidence Set (MCS — Hansen, Lunde & Nason, 2011)
+
+| model | mean_loss | mcs_pvalue | in_mcs_90 | in_mcs_95 |
+| --- | --- | --- | --- | --- |
+| Historical_Mean | 0.000189 | 1.0000 | Yes | Yes |
+| ANN_Sliding_Full | 0.000189 | 0.8113 | Yes | Yes |
+| ANN_No_Sentiment_Pattern | 0.000191 | 0.4188 | Yes | Yes |
+| AR_Lag5 | 0.000194 | 0.2137 | Yes | Yes |
+| Ridge_Multivariate | 0.000203 | 0.0537 | No | Yes |
+| Naive_RW | 0.000372 | 0.0000 | No | No |
+
+### 4.5. Chẩn đoán phần dư (Mincer–Zarnowitz, Ljung–Box, Jarque–Bera)
 
 | model | mz_alpha | mz_beta | mz_pvalue | lb_p_lag5 | lb_p_lag10 | jb_pvalue | skewness | excess_kurtosis |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_Sliding_Full | 0.0009 | -0.0301 | 0.0000 | 0.7791 | 0.8659 | 0.0000 | -0.677 | 7.206 |
-| ANN_No_Sentiment_Pattern | 0.0010 | -0.1346 | 0.0000 | 0.6472 | 0.7082 | 0.0000 | -0.391 | 5.844 |
-| Ridge_Multivariate | 0.0009 | -0.0059 | 0.0000 | 0.2261 | 0.5493 | 0.0000 | -0.373 | 6.691 |
-| AR_Lag5 | 0.0008 | 0.0737 | 0.0001 | 0.3533 | 0.7353 | 0.0000 | -0.484 | 6.727 |
+| ANN_Sliding_Full | 0.0006 | 0.2703 | 0.4309 | 0.3027 | 0.6369 | 0.0000 | -0.784 | 7.655 |
+| ANN_No_Sentiment_Pattern | 0.0009 | -0.0123 | 0.0868 | 0.2360 | 0.5644 | 0.0000 | -0.716 | 7.460 |
+| Ridge_Multivariate | 0.0008 | 0.0917 | 0.0000 | 0.7089 | 0.7003 | 0.0000 | -0.937 | 6.705 |
+| AR_Lag5 | 0.0009 | -0.0104 | 0.0037 | 0.5440 | 0.7451 | 0.0000 | -0.690 | 7.256 |
 | Naive_RW | 0.0008 | 0.0145 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.446 | 5.843 |
-| Historical_Mean | 0.0065 | -5.8933 | 0.0350 | 0.3934 | 0.7195 | 0.0000 | -0.746 | 7.653 |
+| Historical_Mean | 0.0015 | -0.9825 | 0.6081 | 0.3364 | 0.6850 | 0.0000 | -0.788 | 7.751 |
 
-## 5. Kết quả kiểm định học thuật — Biến mục tiêu: Thanh khoản ngành ngân hàng log_volume (T+1)
+## 5. Kiểm định học thuật — Biến mục tiêu: Thanh khoản ngành ngân hàng log_volume (T+1)
 
 ### 5.1. Độ chính xác điểm (Point Forecast Accuracy)
 
 | model | n | rmse | mae | r2_oos | theil_u1 | theil_u2 | pearson_r | spearman_rho |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_Sliding_Full | 400 | 0.40375 | 0.30993 | 0.4032 | 0.0106 | 1.0420 | 0.6668 | 0.6758 |
-| ANN_No_Sentiment_Pattern | 400 | 0.40201 | 0.30318 | 0.4083 | 0.0106 | 1.0375 | 0.6691 | 0.6911 |
-| Ridge_Multivariate | 400 | 0.34653 | 0.26971 | 0.5604 | 0.0091 | 0.8943 | 0.7518 | 0.7475 |
-| AR_Lag5 | 400 | 0.33637 | 0.25453 | 0.5858 | 0.0088 | 0.8681 | 0.7687 | 0.7768 |
-| Naive_RW | 400 | 0.38747 | 0.27941 | 0.4504 | 0.0101 | 1.0000 | 0.7256 | 0.7390 |
-| Historical_Mean | 400 | 0.52264 | 0.40486 | 0.0000 | 0.0138 | 1.3489 | 0.4240 | 0.5318 |
+| ANN_Sliding_Full | 400 | 0.33501 | 0.24956 | 0.6796 | 0.0088 | 0.8646 | 0.7707 | 0.7765 |
+| ANN_No_Sentiment_Pattern | 400 | 0.34080 | 0.25001 | 0.6684 | 0.0089 | 0.8796 | 0.7626 | 0.7803 |
+| Ridge_Multivariate | 400 | 0.32957 | 0.25083 | 0.6899 | 0.0086 | 0.8506 | 0.7776 | 0.7771 |
+| AR_Lag5 | 400 | 0.33841 | 0.25199 | 0.6731 | 0.0089 | 0.8734 | 0.7707 | 0.7777 |
+| Naive_RW | 400 | 0.38747 | 0.27941 | 0.5714 | 0.0101 | 1.0000 | 0.7256 | 0.7390 |
+| Historical_Mean | 400 | 0.59186 | 0.46191 | 0.0000 | 0.0156 | 1.5275 | 0.4929 | 0.5456 |
 
-### 5.2. Độ chính xác xu hướng & Kiểm định định thời (Pesaran–Timmermann & Henriksson–Merton)
+### 5.2. Độ chính xác xu hướng & Kiểm định định thời (PT 1992 & HM 1981)
 
 | model | hit_rate_level | hit_rate_delta | f1_macro_dir | pt_stat | pt_pvalue | hm_skill | hm_pvalue |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_Sliding_Full | 100.00% | 61.00% | 0.6075 | 4.426 | 0.0000 | 0.2185 | 0.0000 |
-| ANN_No_Sentiment_Pattern | 100.00% | 63.75% | 0.6361 | 5.521 | 0.0000 | 0.2739 | 0.0000 |
-| Ridge_Multivariate | 100.00% | 63.75% | 0.6374 | 5.504 | 0.0000 | 0.2748 | 0.0000 |
-| AR_Lag5 | 100.00% | 62.50% | 0.6245 | 5.004 | 0.0000 | 0.2494 | 0.0000 |
+| ANN_Sliding_Full | 100.00% | 63.75% | 0.6375 | 5.514 | 0.0000 | 0.2753 | 0.0000 |
+| ANN_No_Sentiment_Pattern | 100.00% | 65.00% | 0.6500 | 6.017 | 0.0000 | 0.3003 | 0.0000 |
+| Ridge_Multivariate | 100.00% | 64.00% | 0.6399 | 5.620 | 0.0000 | 0.2804 | 0.0000 |
+| AR_Lag5 | 100.00% | 64.25% | 0.6391 | 5.770 | 0.0000 | 0.2832 | 0.0000 |
 | Naive_RW | 100.00% | 50.50% | 0.3355 | N/A | N/A | 0.0000 | 1.0000 |
-| Historical_Mean | 100.00% | 60.25% | 0.5943 | 4.213 | 0.0000 | 0.2023 | 0.0000 |
+| Historical_Mean | 100.00% | 59.00% | 0.5565 | 4.154 | 0.0000 | 0.1746 | 0.0000 |
 
-### 5.3. Kiểm định so sánh cặp mô hình (Diebold–Mariano HLN & Clark–West)
-
-_(DM > 0 & p < 0.05 hoặc CW > 0 & p < 0.05 cho thấy `ANN_Sliding_Full` vượt trội hơn benchmark có ý nghĩa thống kê)_
+### 5.3. So sánh cặp mô hình (Diebold–Mariano HLN & Clark–West)
 
 | benchmark | proposed | dm_mse_stat | dm_mse_pvalue | dm_mse_sig | dm_mae_stat | dm_mae_pvalue | dm_mae_sig | cw_stat | cw_pvalue | cw_sig |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_No_Sentiment_Pattern | ANN_Sliding_Full | -0.214 | 0.8307 |  | -0.950 | 0.3429 |  | 4.314 | 0.0000 | *** |
-| Ridge_Multivariate | ANN_Sliding_Full | -4.000 | 0.0001 | *** | -3.770 | 0.0002 | *** | N/A | N/A |  |
-| AR_Lag5 | ANN_Sliding_Full | -3.913 | 0.0001 | *** | -4.823 | 0.0000 | *** | 1.051 | 0.1466 |  |
-| Naive_RW | ANN_Sliding_Full | -0.544 | 0.5869 |  | -2.030 | 0.0430 | ** | N/A | N/A |  |
-| Historical_Mean | ANN_Sliding_Full | 5.972 | 0.0000 | *** | 6.470 | 0.0000 | *** | 8.935 | 0.0000 | *** |
+| ANN_No_Sentiment_Pattern | ANN_Sliding_Full | 0.967 | 0.3342 |  | 0.116 | 0.9074 |  | 2.418 | 0.0078 | *** |
+| Ridge_Multivariate | ANN_Sliding_Full | -0.550 | 0.5824 |  | 0.291 | 0.7709 |  | N/A | N/A |  |
+| AR_Lag5 | ANN_Sliding_Full | 0.395 | 0.6927 |  | 0.409 | 0.6827 |  | 3.820 | 0.0001 | *** |
+| Naive_RW | ANN_Sliding_Full | 3.141 | 0.0018 | *** | 3.727 | 0.0002 | *** | N/A | N/A |  |
+| Historical_Mean | ANN_Sliding_Full | 7.299 | 0.0000 | *** | 9.183 | 0.0000 | *** | 9.340 | 0.0000 | *** |
 
-### 5.4. Chẩn đoán hiệu quả dự báo & phần dư (Mincer–Zarnowitz, Ljung–Box, Jarque–Bera)
+### 5.4. Model Confidence Set (MCS — Hansen, Lunde & Nason, 2011)
+
+| model | mean_loss | mcs_pvalue | in_mcs_90 | in_mcs_95 |
+| --- | --- | --- | --- | --- |
+| Ridge_Multivariate | 0.108615 | 1.0000 | Yes | Yes |
+| ANN_Sliding_Full | 0.112234 | 0.7975 | Yes | Yes |
+| ANN_No_Sentiment_Pattern | 0.116147 | 0.7975 | Yes | Yes |
+| AR_Lag5 | 0.114524 | 0.7975 | Yes | Yes |
+| Naive_RW | 0.150132 | 0.0275 | No | No |
+| Historical_Mean | 0.350299 | 0.0000 | No | No |
+
+### 5.5. Chẩn đoán phần dư (Mincer–Zarnowitz, Ljung–Box, Jarque–Bera)
 
 | model | mz_alpha | mz_beta | mz_pvalue | lb_p_lag5 | lb_p_lag10 | jb_pvalue | skewness | excess_kurtosis |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN_Sliding_Full | -0.5610 | 1.0351 | 0.0000 | 0.0000 | 0.0000 | 0.0004 | 0.377 | 0.612 |
-| ANN_No_Sentiment_Pattern | -0.0608 | 1.0086 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.489 | 1.008 |
-| Ridge_Multivariate | 0.0199 | 1.0008 | 0.1315 | 0.1968 | 0.0055 | 0.0000 | 0.356 | 1.928 |
-| AR_Lag5 | 0.1149 | 0.9959 | 0.0948 | 0.7387 | 0.4405 | 0.0000 | -0.281 | 5.532 |
+| ANN_Sliding_Full | 1.1989 | 0.9383 | 0.1105 | 0.0049 | 0.0031 | 0.0000 | 0.173 | 6.280 |
+| ANN_No_Sentiment_Pattern | 1.7028 | 0.9116 | 0.0459 | 0.0065 | 0.0049 | 0.0000 | 0.509 | 7.450 |
+| Ridge_Multivariate | 0.4755 | 0.9762 | 0.3526 | 0.7459 | 0.3136 | 0.0000 | 0.395 | 2.939 |
+| AR_Lag5 | 0.4915 | 0.9773 | 0.0019 | 0.7568 | 0.3694 | 0.0000 | -0.309 | 6.596 |
 | Naive_RW | 5.2497 | 0.7251 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.275 | 8.583 |
-| Historical_Mean | -4.1838 | 1.2332 | 0.0000 | 0.0000 | 0.0000 | 0.0139 | 0.354 | 0.113 |
+| Historical_Mean | -12.2064 | 1.6713 | 0.0000 | 0.0000 | 0.0000 | 0.0355 | 0.308 | 0.142 |
 
-## 6. Phân tích mẫu hình cảm xúc 1 tuần (Weekly Motif Reactions — OOS)
+## 6. Kiểm định Dự báo Phân vị Hiệu chỉnh CQR & VaR 10% (Kupiec 1995 & Christoffersen 1998)
+
+| model | pinball_q10 | pinball_q50 | pinball_q90 | mean_pinball | pi80_coverage | winkler_score_80 | breach_count | breach_rate | kupiec_lr | kupiec_p | christoffersen_ind_p | christoffersen_cc_p |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ANN_v4_CQR_Quantile | 0.00270 | 0.00439 | 0.00235 | 0.00315 | 82.00% | 0.05050 | 37 | 9.25% | 0.256 | 0.6130 | 0.1581 | 0.3249 |
+| Empirical_Rolling_Quantile | 0.00264 | 0.00429 | 0.00241 | 0.00311 | 80.75% | 0.05053 | 37 | 9.25% | 0.256 | 0.6130 | 0.0554 | 0.1404 |
+
+## 7. Phân tích mẫu hình cảm xúc 1 tuần (Weekly Motif Reactions — OOS)
 
 | motif | count | share | actual_next_S_t | pred_next_S_t | actual_next_ret_bps | pred_next_ret_bps | actual_next_dliq | pred_next_dliq | ret_hit_rate |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Choppy_Oscillation | 105 | 26.25% | 0.1369 | 0.2218 | -10.76 | 5.34 | -0.0215 | -0.1256 | 54.29% |
-| Persistent_Up | 86 | 21.50% | 0.1655 | 0.2234 | 3.48 | 16.91 | 0.0458 | -0.0838 | 53.49% |
-| V_Reversal_Up | 83 | 20.75% | 0.2217 | 0.1539 | 40.06 | 23.93 | -0.0181 | -0.0921 | 60.24% |
-| Inverted_V_Fade | 77 | 19.25% | 0.1846 | 0.2254 | -1.68 | 11.96 | -0.0131 | -0.1298 | 50.65% |
-| Persistent_Down | 47 | 11.75% | 0.0398 | 0.2127 | 19.71 | 2.21 | 0.0453 | -0.0591 | 51.06% |
-| Flat_Neutral | 2 | 0.50% | 0.1643 | 0.2515 | 77.22 | 69.14 | -0.3326 | -0.3266 | 50.00% |
+| Choppy_Oscillation | 105 | 26.25% | 0.1369 | 0.1502 | -10.76 | 5.92 | -0.0215 | -0.0334 | 57.14% |
+| Persistent_Up | 86 | 21.50% | 0.1655 | 0.1489 | 3.48 | 7.61 | 0.0458 | -0.0148 | 58.14% |
+| V_Reversal_Up | 83 | 20.75% | 0.2217 | 0.1392 | 40.06 | 7.52 | -0.0181 | -0.0069 | 56.63% |
+| Inverted_V_Fade | 77 | 19.25% | 0.1846 | 0.1610 | -1.68 | 11.56 | -0.0131 | -0.0494 | 50.65% |
+| Persistent_Down | 47 | 11.75% | 0.0398 | 0.1274 | 19.71 | 12.01 | 0.0453 | 0.0186 | 55.32% |
+| Flat_Neutral | 2 | 0.50% | 0.1643 | 0.2197 | 77.22 | 4.27 | -0.3326 | -0.1685 | 100.00% |
 
-## 7. Ma trận độ nhạy phản ứng ANN (Top 15 đặc trưng theo |∂ŷ/∂x|)
+## 8. Ma trận độ nhạy phản ứng ANN v4 (Top 15 đặc trưng theo |∂ŷ/∂x|)
 
 | feature | group | signed_grad_S_t | signed_grad_avg_return | signed_grad_log_volume | total_abs_grad |
 | --- | --- | --- | --- | --- | --- |
-| liq_lag1 | Market_Liquidity_Return | 0.0742 | -0.0216 | 0.1884 | 0.3514 |
-| liq_lag0 | Market_Liquidity_Return | -0.0010 | -0.0282 | 0.2047 | 0.3346 |
-| ret_lag1 | Market_Liquidity_Return | 0.0775 | 0.0228 | 0.0334 | 0.2717 |
-| react_S_x_liq_shock | Sentiment_Market_Reaction | -0.0808 | -0.0200 | -0.0204 | 0.2661 |
-| liq_lag4 | Market_Liquidity_Return | -0.0705 | -0.0021 | 0.0878 | 0.2614 |
-| range_week_mean | Market_Liquidity_Return | -0.0464 | 0.0174 | -0.0702 | 0.2273 |
-| ret_week_pos_ratio | Market_Liquidity_Return | -0.0854 | -0.0350 | 0.0392 | 0.2260 |
-| liq_shock_week | Market_Liquidity_Return | 0.0103 | -0.0183 | -0.0004 | 0.2241 |
-| liq_lag2 | Market_Liquidity_Return | 0.0414 | 0.0313 | 0.0799 | 0.2229 |
-| dow_fri | Market_Liquidity_Return | -0.0813 | -0.0553 | -0.0353 | 0.2226 |
-| react_S_x_ret | Sentiment_Market_Reaction | 0.0334 | 0.0477 | 0.0615 | 0.2217 |
-| react_dS_x_dliq | Sentiment_Market_Reaction | 0.0727 | 0.0160 | -0.0061 | 0.2170 |
-| ret_lag4 | Market_Liquidity_Return | -0.0310 | 0.0499 | 0.0054 | 0.2157 |
-| ret_week_std | Market_Liquidity_Return | -0.0152 | 0.0427 | -0.0604 | 0.2116 |
-| ret_lag2 | Market_Liquidity_Return | -0.0173 | -0.0230 | 0.0129 | 0.2016 |
+| dliq_lag0 | Market_Liquidity_Return | -0.0433 | 0.0226 | -0.2214 | 0.3415 |
+| liq_zscore_20d | Market_Liquidity_Return | 0.1124 | 0.0656 | -0.1447 | 0.3313 |
+| react_S_x_ret | Sentiment_Market_Reaction | -0.0824 | 0.0879 | 0.1155 | 0.3165 |
+| range_ratio_20d | Market_Liquidity_Return | 0.0351 | -0.0440 | -0.1784 | 0.2853 |
+| S_lag0 | Sentiment_1W_Pattern | 0.1132 | 0.0394 | 0.1010 | 0.2803 |
+| liq_shock_week | Market_Liquidity_Return | -0.0617 | -0.0523 | -0.1231 | 0.2662 |
+| liq_week_slope | Market_Liquidity_Return | 0.0723 | -0.0400 | -0.0969 | 0.2536 |
+| dS_lag2 | Sentiment_1W_Pattern | 0.0924 | 0.0659 | -0.0484 | 0.2366 |
+| ret_20d_vol | Market_Liquidity_Return | -0.0673 | 0.0251 | -0.0690 | 0.2316 |
+| S_week_slope | Sentiment_1W_Pattern | 0.0322 | 0.0682 | -0.0376 | 0.2290 |
+| S_week_mean | Sentiment_1W_Pattern | 0.0065 | 0.0796 | -0.0706 | 0.2281 |
+| ret_20d_cum | Market_Liquidity_Return | 0.0718 | -0.0498 | -0.0733 | 0.2257 |
+| react_S_x_liq_shock | Sentiment_Market_Reaction | -0.0300 | -0.0335 | -0.0685 | 0.2215 |
+| S_week_net_change | Sentiment_1W_Pattern | 0.0413 | -0.0212 | -0.0468 | 0.2147 |
+| range_t | Market_Liquidity_Return | -0.0600 | -0.0107 | -0.0638 | 0.2122 |
 
-## 8. Đánh giá giá trị kinh tế (Economic Backtest — Phí giao dịch 15.0 bps/chiều)
+## 9. Đánh giá Giá trị Kinh tế v4: 1-Step Net-of-Cost vs 2-Step & Deflated Sharpe Ratio (Phí 15.0 bps/chiều)
 
-| strategy | cum_return | ann_return | ann_vol | sharpe | sortino | max_drawdown | calmar | win_rate | profit_factor | avg_daily_turnover |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| ANN Long-Short (net phí) | -38.59% | -26.45% | 22.02% | -1.283 | -1.506 | -45.35% | -0.583 | 44.00% | 0.773 | 0.943 |
-| ANN Long-Only (net phí) | -7.29% | -4.66% | 16.92% | -0.196 | -0.212 | -19.08% | -0.244 | 53.36% | 1.084 | 0.472 |
-| Buy & Hold Ngân hàng | 35.66% | 21.18% | 21.83% | 0.990 | 1.127 | -18.06% | 1.173 | 55.50% | 1.221 | 0.003 |
+| strategy | cum_return | ann_return | ann_vol | gross_sharpe | sharpe | dsr_prob | sortino | max_drawdown | calmar | win_rate | profit_factor | avg_daily_turnover | ann_fee_drag |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ANN v4 1-Step Net-of-Cost (AFA/JoF) | 22.47% | 13.62% | 13.71% | 1.025 | 1.000 | 0.579 | 1.140 | -11.74% | 1.160 | 55.50% | 1.220 | 0.0086 | 0.32% |
+| ANN v4 1-Step + CQR Tail Guard | 17.84% | 10.89% | 12.55% | 1.079 | 0.887 | 0.525 | 0.994 | -10.07% | 1.082 | 53.00% | 1.195 | 0.0635 | 2.40% |
+| ANN 2-Step Predict-then-Trade | 25.39% | 15.32% | 20.92% | 1.254 | 0.786 | 0.476 | 0.910 | -18.47% | 0.829 | 55.12% | 1.253 | 0.2575 | 9.73% |
+| Buy & Hold Ngân hàng | 35.66% | 21.18% | 21.83% | 0.994 | 0.990 | 0.887 | 1.127 | -18.06% | 1.173 | 55.50% | 1.221 | 0.0025 | 0.09% |
 
-## 9. Độ ổn định Out-of-Sample theo từng năm
+### 9.1. Độ nhạy theo chi phí giao dịch (Limits to Arbitrage: 0 → 25 bps/chiều)
+
+| tc_bps_per_side | sharpe_1step_netofcost | sharpe_1step_tailguard | sharpe_2step_raw | sharpe_buy_and_hold | ann_ret_1step |
+| --- | --- | --- | --- | --- | --- |
+| 0.0 | 1.025 | 1.079 | 1.254 | 0.994 | 13.99% |
+| 5.0 | 1.017 | 1.015 | 1.098 | 0.993 | 13.87% |
+| 10.0 | 1.009 | 0.951 | 0.942 | 0.991 | 13.74% |
+| 15.0 | 1.000 | 0.887 | 0.786 | 0.990 | 13.62% |
+| 25.0 | 0.984 | 0.759 | 0.475 | 0.987 | 13.37% |
+
+## 10. Kiểm định Đứt gãy Cấu trúc (Pre/Post Shock) & Độ ổn định từng năm
+
+| regime | n_days | rmse_S_t | rmse_return | hit_return_level | rmse_log_vol | net_sharpe_1step | net_sharpe_bh |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Pre-Break (< 2025-04-01) | 191 | 0.3852 | 0.00821 | 54.97% | 0.2878 | 0.907 | 0.907 |
+| Post-Break (>= 2025-04-01) | 209 | 0.4558 | 0.01734 | 56.94% | 0.3730 | 1.112 | 1.106 |
 
 | year | n_days | rmse_S_t | hit_dS_t | rmse_return | hit_return | rmse_log_vol |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2024.0000 | 141.0000 | 0.4107 | 71.63% | 0.00884 | 59.57% | 0.3309 |
-| 2025.0000 | 210.0000 | 0.5127 | 65.24% | 0.01683 | 52.38% | 0.4520 |
-| 2026.0000 | 49.0000 | 0.4476 | 65.31% | 0.01731 | 46.94% | 0.3741 |
+| 2024 | 141 | 0.3929 | 69.50% | 0.00879 | 56.03% | 0.3127 |
+| 2025 | 210 | 0.4470 | 67.62% | 0.01587 | 57.62% | 0.3591 |
+| 2026 | 49 | 0.4051 | 59.18% | 0.01561 | 48.98% | 0.2864 |
 
-## 10. Danh sách biểu đồ trực quan đã xuất
+## 11. Phân hóa Hành vi: Ngân hàng Quốc doanh (Big 4) vs TMCP Tư nhân
+
+- **Giai đoạn khớp dữ liệu:** `2022-01-12 -> 2026-04-13` (`N = 855` phiên)
+- **Granger `S_t → Quốc doanh`:** lag `5`, F = `1.743`, p = `0.1222` ``
+- **Granger `S_t → TMCP Tư nhân`:** lag `2`, F = `2.383`, p = `0.0929` `*`
+
+| motif | count | state_next_ret_bps | private_next_ret_bps | spread_priv_minus_state_bps | spread_tstat | spread_pvalue | sig |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Choppy_Oscillation | 220 | -1.30 | -12.64 | -11.34 | -1.511 | 0.1323 |  |
+| V_Reversal_Up | 177 | 17.93 | 15.85 | -2.08 | -0.233 | 0.8163 |  |
+| Inverted_V_Fade | 176 | -0.62 | -3.22 | -2.61 | -0.305 | 0.7608 |  |
+| Persistent_Up | 159 | 0.38 | -9.67 | -10.05 | -0.994 | 0.3218 |  |
+| Persistent_Down | 121 | 4.43 | 7.37 | 2.93 | 0.311 | 0.7566 |  |
+
+## 12. Danh sách 7 biểu đồ trực quan đã xuất
 
 - `01_oos_forecast_trajectories.png`
 - `02_model_benchmark_comparison.png`
@@ -236,3 +289,4 @@ _(DM > 0 & p < 0.05 hoặc CW > 0 & p < 0.05 cho thấy `ANN_Sliding_Full` vư�
 - `04_sentiment_motif_reactions.png`
 - `05_ann_reaction_sensitivity.png`
 - `06_economic_backtest_equity.png`
+- `07_quantile_tail_risk_var.png`

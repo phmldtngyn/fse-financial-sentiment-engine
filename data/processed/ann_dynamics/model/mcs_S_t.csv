@@ -1,0 +1,7 @@
+﻿model,mean_loss,mcs_pvalue,in_mcs_90,in_mcs_95
+Historical_Mean,0.16537664458343554,1.0,True,True
+AR_Lag5,0.1660703635533537,0.79375,True,True
+ANN_No_Sentiment_Pattern,0.16741116976653272,0.4925,True,True
+ANN_Sliding_Full,0.16763008374031174,0.40125,True,True
+Ridge_Multivariate,0.17798265164809846,0.0125,False,False
+Naive_RW,0.29346964453301155,0.0,False,False

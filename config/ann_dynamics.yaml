@@ -1,16 +1,20 @@
 # =============================================================================
-# Cấu hình Module ANN Sliding-Window:
-# Quan sát mẫu hình cảm xúc ~1 tuần & Học quy luật phản ứng với Thanh khoản
-# và Lợi suất ngành ngân hàng (FSE Engine Add-on)
+# Cấu hình Module ANN Sliding-Window v4 (1-Step Net-of-Cost + Regime Gate + CQR + DSR):
+# - Volatility-Regime Gated Mixture (MDPI Risks 2026; Guo & Hauptmann 2025)
+# - 1-Step End-to-End Net-of-Cost Portfolio Weight Head (AFA / JoF 2025)
+# - Conformalized Quantile Regression (CQR, Romano et al. 2019) cho VaR 10%
+# - Deflated Sharpe Ratio (DSR, Bailey & Lopez de Prado 2014) + MCS (Hansen 2011)
 # =============================================================================
 
 data:
-  # Tự động tìm dữ liệu theo thứ tự ưu tiên nếu không truyền --input
   candidate_paths:
     - "s_t_daily_model_vs_gemini.csv"
     - "data/processed/banking_with_sentiment_vietstock.parquet"
     - "data/processed/banking_with_sentiment.parquet"
-  # Nguồn chỉ số cảm xúc: "gemini", "model", hoặc "both" (chạy lần lượt cả 2 nguồn)
+  ticker_price_candidates:
+    - "data/processed/vietstock_price_daily.csv"
+    - "data/processed/banking_daily_vietstock.csv"
+  state_owned_banks: ["VCB", "BID", "CTG"]
   sentiment_source: "gemini"
   date_col_aliases: ["trade_date", "date", "ngay"]
   return_col_aliases: ["avg_return", "return", "ret"]
@@ -18,60 +22,66 @@ data:
   range_col_aliases: ["avg_range", "intraday_range", "range"]
 
 pattern_observation:
-  # Số phiên giao dịch quan sát mẫu hình tăng/giảm của S_t (~1 tuần giao dịch = 5 phiên)
   window_days: 5
-  # Ngưỡng xác định phiên tăng / giảm / đi ngang cho delta S_t
   flat_threshold: 0.02
-  # Bổ sung biên độ dao động trong ngày (avg_range) làm biến kiểm soát biến động
   include_range: true
+  regime_window: 20
 
 sliding_window:
-  # "sliding" (cửa sổ trượt cố định) hoặc "expanding" (cửa sổ mở rộng dần)
   window_mode: "sliding"
-  # Số phiên lịch sử liền trước dùng để train cho mỗi bước trượt (~1 năm giao dịch = 252 phiên)
-  train_window: 252
-  # Tỷ lệ phần đuôi cuối của cửa sổ train dùng làm validation cho early stopping (không leakage)
+  train_window: 500
   val_ratio: 0.15
-  # Tần suất cập nhật (re-train) mô hình ANN theo số phiên giao dịch (20 phiên ~ 1 tháng)
-  step_size: 20
-  # Số phiên Out-of-Sample (OOS) cuối chuỗi dùng cho kiểm định học thuật
+  step_size: 15
   test_size: 400
-  # Khởi tạo trọng số từ cửa sổ liền trước để thích nghi mượt với chuyển dịch chế độ (regime shift)
+  recency_half_life: 180
   warm_start: true
 
 ann_model:
-  # "auto" (ưu tiên PyTorch nếu đã cài, fallback sang NumPy MLP thuần), "torch", hoặc "numpy"
   backend: "auto"
-  # Kích thước vector ẩn của nhánh mã hóa mẫu hình cảm xúc 1 tuần
-  pattern_latent_dim: 16
-  # Kích thước vector ẩn của nhánh thị trường (thanh khoản + lợi suất + tương tác)
-  market_latent_dim: 32
-  # Các tầng ẩn của mạng phản ứng kết hợp (Coupled Reaction MLP)
-  hidden_dims: [64, 32]
-  dropout: 0.20
-  learning_rate: 0.001
-  weight_decay: 0.001
-  epochs: 80
-  warm_start_epochs: 30
+  pattern_latent_dim: 8
+  market_latent_dim: 12
+  hidden_dims: [24, 12]
+  dropout: 0.30
+  learning_rate: 0.0015
+  weight_decay: 0.005
+  loss_type: "huber"
+  huber_delta: 1.0
+  n_ensemble: 3
+  predict_liquidity_delta: true
+  val_shrinkage_calibration: true
+  # Quantile Tail-Risk Head + Conformalized Quantile Regression (CQR)
+  quantiles: [0.10, 0.50, 0.90]
+  quantile_loss_weight: 0.65
+  conformal_cqr: true
+  # 1-Step End-to-End Net-of-Cost Portfolio Head (AFA / JoF 2025)
+  portfolio_loss_weight: 0.35
+  portfolio_tc_bps: 15.0        # Đưa trực tiếp phí 15 bps/chiều vào hàm loss khi backprop
+  portfolio_turnover_penalty: 2.5 # Phạt bình phương biến động tỷ trọng (w_t - w_{t-1})^2 giảm overtrade
+  epochs: 90
+  warm_start_epochs: 35
   batch_size: 32
-  early_stopping_patience: 12
+  early_stopping_patience: 14
   grad_clip_norm: 1.0
   seed: 42
-  # Dự báo đồng thời ngày T+1 cho cả 3 biến động lực chính
   targets: ["S_t", "avg_return", "log_volume"]
-  loss_weights: [1.0, 1.5, 1.0]
+  loss_weights: [1.0, 1.8, 1.0]
 
 academic_evaluation:
-  # Độ trễ dự báo h=1 cho kiểm định Diebold-Mariano / Clark-West
   dm_horizon: 1
-  # Các bậc trễ kiểm định tự tương quan phần dư Ljung-Box
   ljung_box_lags: [5, 10]
-  # Độ trễ tối đa cho kiểm định nhân quả Granger
   granger_max_lag: 5
-  # Chi phí giao dịch mỗi chiều (basis points) cho backtest giá trị kinh tế
   transaction_cost_bps: 15.0
-  # Cửa sổ trượt đánh giá độ ổn định OOS (60 phiên ~ 1 quý)
+  tc_sensitivity_grid_bps: [0.0, 5.0, 10.0, 15.0, 25.0]
   rolling_eval_window: 60
+  mcs_bootstrap_reps: 800
+  mcs_block_len: 5
+  structural_break_date: "2025-04-01"
+  # Số phép thử hiệu chỉnh cho Deflated Sharpe Ratio (DSR)
+  dsr_n_trials: 4
+  portfolio:
+    rebalance_band: 0.08        # Bỏ qua điều chỉnh tỷ trọng nhỏ hơn 8% để giữ turnover cực thấp
+    tail_risk_quantile_cut: 0.10
+    tail_guard_scale: 0.45
 
 output:
   base_dir: "data/processed/ann_dynamics"

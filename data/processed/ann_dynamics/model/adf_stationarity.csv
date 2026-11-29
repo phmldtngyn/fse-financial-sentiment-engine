@@ -1,0 +1,4 @@
+﻿series,adf_stat,best_lag,stationary_verdict
+S_t,-41.65537796112748,0,Stationary (p < 0.01)
+avg_return,-44.27379551823626,0,Stationary (p < 0.01)
+log_volume,-3.2430399397236402,4,Stationary (p < 0.05)
