@@ -46,3 +46,10 @@ data/processed/*.parquet
 *.log
 logs/
 *.zip
+
+# Cleanup rules (tránh commit nhầm file tạm / backup / log)
+*.bak
+*.tmp
+orchestrator/logs/
+fse-fix-pack/
+fse_fix_pack_update/
