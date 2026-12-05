@@ -1,0 +1,8 @@
+{
+  "method": "local_projections",
+  "horizon": 14,
+  "lags": 5,
+  "controls": [],
+  "n_target_pairs": 3,
+  "interpretation": "IRF cho thấy phản ứng của target sau cú sốc sentiment +1σ. Đỉnh IRF tại h>0 = hiệu ứng trễ. Nếu cum_irf_h14 khác 0 đáng kể → tác động bền vững. Nếu CI bao gồm 0 ở mọi h → không có tác động đáng kể."
+}

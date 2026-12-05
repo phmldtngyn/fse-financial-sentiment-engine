@@ -1,0 +1,3 @@
+﻿ticker,error
+BASKET,"Package 'arch' chưa cài. Cài: pip install arch>=6.1
+EGARCH-X và GJR-GARCH-X đều cần package này."

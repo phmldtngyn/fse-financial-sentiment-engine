@@ -208,7 +208,7 @@ def main() -> int:
         if has_model:
             feat_m = np.concatenate([[1.0], y[i - args.lags:i][::-1], [0, 0, 0, 0], [s_m[i]]])
         # DoW dummy cho test: tại index i, ngày = dates.iloc[i]
-        dow_i = pd.to_datetime(dates.iloc[i]).dayofweek()
+        dow_i = pd.to_datetime(dates.iloc[i]).dayofweek
         for d in range(1, 5):
             feat_b[args.lags + 1 + d - 1] = 1.0 if dow_i == d else 0.0
             feat_g[args.lags + 1 + d - 1] = 1.0 if dow_i == d else 0.0

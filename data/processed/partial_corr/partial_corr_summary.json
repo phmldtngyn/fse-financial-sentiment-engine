@@ -1,0 +1,8 @@
+{
+  "n_pairs_tested": 6,
+  "n_partial_corr_significant": 5,
+  "n_sentiment_coef_significant": 5,
+  "n_incremental_r2_significant": 5,
+  "controls_used": [],
+  "interpretation": "Nếu sentiment_significant = True sau khi partial out macro → sentiment có sức giải thích GIA TĂNG. F_significant = True → sentiment tăng R² đáng kể. Đây là phép thử quyết định để chuyển từ 'correlated' sang 'incrementally informative'."
+}

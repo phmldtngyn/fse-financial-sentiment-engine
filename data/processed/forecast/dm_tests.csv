@@ -1,0 +1,4 @@
+﻿comparison,dm_stat,dm_pvalue,cw_stat,cw_pvalue,interpretation
+baseline vs +S_gemini,,1.0,,1.0,DM < 0 & p < 0.05 → baseline sai hơn (sentiment có giá trị)
+baseline vs +S_model,,1.0,,1.0,DM < 0 & p < 0.05 → baseline sai hơn
++S_gemini vs +S_model,,1.0,,,Non-nested: dùng DM (Clark–West không áp dụng)

@@ -1,6 +1,6 @@
 # Báo cáo Kiểm định Học thuật — ANN Sliding-Window Sentiment Dynamics v4 (GEMINI)
 
-- **Thời điểm chạy:** `2026-11-29 14:13:47`
+- **Thời điểm chạy:** `2026-12-05 17:15:20`
 - **Tệp dữ liệu nguồn:** `D:\NCKH-FINTECH\FSE\fse_sentiment_index\s_t_daily_model_vs_gemini.csv` (`N = 1996` phiên, `2016-04-22` → `2026-04-14`)
 - **Cơ chế trượt thời gian:** `sliding` | `train_window = 500` | `step_size = 15` | `OOS = 400` phiên (`2024-05-07` → `2026-04-14`)
 - **Kiến trúc ANN v4 (`torch`):** Volatility-Regime Gated + Residual-AR + **1-Step Net-of-Cost Head (`tc=15 bps`)** + **CQR Quantile VaR 10%** (`n_ensemble=3`, `conformal_cqr=True`)

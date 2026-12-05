@@ -1,0 +1,15 @@
+{
+  "model": "both",
+  "n_groups": 1,
+  "egarch": {
+    "n": 0,
+    "n_sig_sentiment": 0,
+    "n_sig_leverage": 0
+  },
+  "gjr_garch": {
+    "n": 0,
+    "n_sig_sentiment": 0,
+    "n_sig_leverage": 0
+  },
+  "interpretation": "Hệ số sentiment significant → tin tức đi trước return. Hệ số leverage γ significant → tin xấu tăng vol nhiều hơn tin tốt cùng độ lớn (consistent với behavioral finance: loss aversion)."
+}

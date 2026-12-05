@@ -1,0 +1,30 @@
+{
+  "test_size": 500,
+  "lags": 5,
+  "metrics": {
+    "baseline": {
+      "rmse": NaN,
+      "mae": NaN,
+      "mape": NaN,
+      "hit_rate": NaN,
+      "n": 0
+    },
+    "gemini": {
+      "rmse": NaN,
+      "mae": NaN,
+      "mape": NaN,
+      "hit_rate": NaN,
+      "n": 0
+    },
+    "model": {
+      "rmse": NaN,
+      "mae": NaN,
+      "mape": NaN,
+      "hit_rate": NaN,
+      "n": 0
+    }
+  },
+  "dm_baseline_vs_gemini_p": 1.0,
+  "dm_baseline_vs_model_p": 1.0,
+  "interpretation": "Nếu DM p < 0.05 (baseline vs +S) → sentiment có giá trị dự báo thực sự. Hit rate > 0.55 → sentiment có giá trị kinh tế (chiều tăng/giảm). Clark–West là test đúng cho nested models — ưu tiên báo cáo."
+}

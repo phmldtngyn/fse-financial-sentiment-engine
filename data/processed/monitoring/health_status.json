@@ -1,0 +1,14 @@
+{
+  "checked_at": "2026-12-05T10:08:44.278049+00:00",
+  "status": "WARN",
+  "latest_trade_date": "2026-04-14",
+  "price_staleness_days": 235,
+  "latest_news_count": 22,
+  "news_ratio_vs_20d": 4.272,
+  "sentiment_zscore": 1.5557,
+  "missing_rates": {},
+  "warnings": [
+    "Price data stale by 235 days (latest=2026-04-14)."
+  ],
+  "errors": []
+}

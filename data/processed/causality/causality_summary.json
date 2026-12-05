@@ -1,0 +1,11 @@
+{
+  "method": "both",
+  "max_lag": 10,
+  "d_toda_yamamoto": 1,
+  "group": "basket",
+  "granger_significant_directions": 12,
+  "granger_total_directions": 12,
+  "toda_yamamoto_significant_directions": 10,
+  "toda_yamamoto_total_directions": 12,
+  "interpretation": "So sánh 2 hướng: nếu chỉ S→target significant (không có target→S), sentiment có vai trò tiên đoán. Nếu cả 2 hướng significant → feedback loop (sentiment vừa phản ứng vừa tiên đoán). Toda–Yamamoto là phiên bản robust với unit root — báo cáo ưu tiên nếu kết quả khác Granger."
+}
