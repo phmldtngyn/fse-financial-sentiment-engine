@@ -1,24 +1,19 @@
 {
-  "generated_at": "2026-12-16T13:18:22.549492+00:00",
+  "generated_at": "2026-12-16T14:38:55.376756+00:00",
   "mode": "predict",
   "sentiment_source": "model",
   "live_forecast": {
     "as_of_date": "2026-04-14",
     "target_date": "2026-04-15",
-    "model_used": "FSE-RegimeMoE",
-    "pred_S_t": 0.22607,
-    "pred_avg_return": 0.001437,
-    "pred_log_volume": 19.36591,
-    "var_10": -0.009715,
-    "q50": 0.002311,
-    "q90": 0.014179,
-    "portfolio_weight": 0.5495,
-    "regime_gate_weights": {
-      "ann": 0.2966,
-      "bilstm": 0.3325,
-      "transformer": 0.1908,
-      "mamba": 0.1802
-    },
+    "model_used": "FSE-MambaFormer",
+    "primary_arch": "mambaformer",
+    "pred_S_t": 0.44075,
+    "pred_avg_return": 0.00094,
+    "pred_log_volume": 19.31609,
+    "var_10": -0.013124,
+    "q50": 0.000303,
+    "q90": 0.01258,
+    "portfolio_weight": 0.5129,
     "cqr_alpha_current": 0.1
   },
   "per_model_forecasts": {
@@ -31,7 +26,7 @@
       "q90": 0.013207,
       "var_10": -0.011714,
       "portfolio_weight": 0.5225,
-      "checkpoint_trained_at": "2026-12-16T08:25:27.809681+00:00",
+      "checkpoint_trained_at": "2026-12-16T13:53:43.139185+00:00",
       "checkpoint_as_of_date": "2026-04-14"
     },
     "bilstm": {
@@ -43,7 +38,7 @@
       "q90": 0.013668,
       "var_10": -0.011268,
       "portfolio_weight": 0.5872,
-      "checkpoint_trained_at": "2026-12-16T08:25:30.917312+00:00",
+      "checkpoint_trained_at": "2026-12-16T13:53:50.100697+00:00",
       "checkpoint_as_of_date": "2026-04-14"
     },
     "transformer": {
@@ -55,7 +50,7 @@
       "q90": 0.015118,
       "var_10": -0.01064,
       "portfolio_weight": 0.5459,
-      "checkpoint_trained_at": "2026-12-16T08:25:36.954675+00:00",
+      "checkpoint_trained_at": "2026-12-16T13:53:58.240965+00:00",
       "checkpoint_as_of_date": "2026-04-14"
     },
     "mamba": {
@@ -67,7 +62,19 @@
       "q90": 0.015726,
       "var_10": -0.006769,
       "portfolio_weight": 0.528,
-      "checkpoint_trained_at": "2026-12-16T08:25:44.862181+00:00",
+      "checkpoint_trained_at": "2026-12-16T13:54:15.836141+00:00",
+      "checkpoint_as_of_date": "2026-04-14"
+    },
+    "mambaformer": {
+      "pred_S_t": 0.44075,
+      "pred_avg_return": 0.00094,
+      "pred_log_volume": 19.31609,
+      "q10_raw": -0.009124,
+      "q50": 0.000303,
+      "q90": 0.01258,
+      "var_10": -0.013124,
+      "portfolio_weight": 0.5129,
+      "checkpoint_trained_at": "2026-12-16T13:54:30.509298+00:00",
       "checkpoint_as_of_date": "2026-04-14"
     }
   }

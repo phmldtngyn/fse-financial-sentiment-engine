@@ -191,7 +191,7 @@ class TestReportingAndVisualizationSuite(unittest.TestCase):
             "live_forecast": {
                 "as_of_date": "2026-04-14",
                 "target_date": "2026-04-15",
-                "model_used": "FSE-RegimeMoE",
+                "model_used": "FSE-MambaFormer",
                 "pred_avg_return": 0.0025,
                 "pred_S_t": 0.14,
                 "pred_log_volume": 18.85,
@@ -245,7 +245,7 @@ class TestReportingAndVisualizationSuite(unittest.TestCase):
 
             self.assertEqual(len(payload["figures"]), 4)
             summary_text = (rep_dir / "summary_report.md").read_text(encoding="utf-8")
-            self.assertIn("FSE-RegimeMoE", summary_text)
+            self.assertIn("FSE-MambaFormer", summary_text)
             self.assertIn("figures/01_equity_curves_oos.png", summary_text)
 
 
@@ -349,7 +349,7 @@ class TestMultiModelPyTorchSuite(unittest.TestCase):
                 report_dir=rep_dir,
             )
             lf = pred_res["live_forecast"]
-            self.assertEqual(lf["model_used"], "FSE-RegimeMoE")
+            self.assertEqual(lf["model_used"], "FSE-MambaFormer")
             self.assertAlmostEqual(sum(lf["regime_gate_weights"].values()), 1.0, places=3)
             self.assertTrue((rep_dir / "live_forecast.md").exists())
 

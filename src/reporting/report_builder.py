@@ -48,9 +48,9 @@ def build_live_forecast_markdown(live_payload: Dict[str, Any]) -> str:
         f"# Báo cáo Dự báo T+1 — FSE Engine ({live_payload.get('sentiment_source', 'model')})",
         f"- **Ngày chốt dữ liệu (sau 14h45 ATC):** `{lf.get('as_of_date', 'N/A')}`",
         f"- **Ngày giao dịch mục tiêu (T+1):** `{lf.get('target_date', 'N/A')}`",
-        f"- **Mô hình tổng hợp chính:** `{lf.get('model_used', 'FSE-RegimeMoE')}`",
+        f"- **Mô hình tổng hợp chính:** `{lf.get('model_used', 'FSE-MambaFormer')}`",
         "",
-        "## Tín hiệu Chính (FSE-RegimeMoE)",
+        "## Tín hiệu Chính (FSE-MambaFormer)",
         f"- **Dự báo lợi suất ngành (`avg_return`):** `{float(lf.get('pred_avg_return', 0.0))*100:+.3f}%`",
         f"- **Dự báo chỉ số cảm xúc (`S_{{t+1}}`):** `{float(lf.get('pred_S_t', 0.0)):+.4f}`",
         f"- **Dự báo thanh khoản (`log_volume`):** `{float(lf.get('pred_log_volume', 0.0)):.3f}`",
@@ -99,7 +99,7 @@ def build_summary_report_markdown(
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
 
-    for key in ["ann", "bilstm", "transformer", "mamba", "moe", "buy_and_hold"]:
+    for key in ["mambaformer", "transformer", "mamba", "ann", "bilstm", "buy_and_hold"]:
         if key not in metrics:
             continue
         m = metrics[key]
@@ -111,7 +111,7 @@ def build_summary_report_markdown(
         )
 
     if gate_avg:
-        lines.extend(["", "## 2. Phân bổ Trọng số Trung bình của Cổng Điều tiết (FSE-RegimeMoE)", ""])
+        lines.extend(["", "## 2. Phân bổ Trọng số Trung bình của Cổng Điều tiết (FSE-MambaFormer)", ""])
         for k, v in gate_avg.items():
             lines.append(f"- **{MODEL_LABELS.get(k, k)}:** `{float(v)*100:.2f}%`")
 
@@ -123,7 +123,7 @@ def build_summary_report_markdown(
         captions = {
             "01_equity_curves_oos.png": "Hình 1. Đường cong vốn tích lũy và mức sụt giảm vốn (Drawdown) ngoại mẫu sau phí 15 bps/chiều.",
             "02_model_benchmark_bars.png": "Hình 2. So sánh 3 nhóm độ đo cốt lõi (Net Sharpe, RMSE, Interval Score) giữa các kiến trúc.",
-            "03_moe_regime_weights.png": "Hình 3. Biến thiên trọng số động của cổng điều tiết Regime-Gated MoE qua các pha thị trường.",
+            "03_portfolio_weights_oos.png": "Hình 3. Diễn biến tỷ trọng phân bổ danh mục động của FSE-MambaFormer so với các mô hình đối chiếu.",
             "04_var10_tail_risk.png": "Hình 4. Kiểm định rủi ro đuôi Online Adaptive CQR VaR 10% trên tập ngoại mẫu.",
         }
         for rel in figures:

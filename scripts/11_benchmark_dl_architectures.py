@@ -256,7 +256,7 @@ def run_train_mode(
         oos_start = len(supervised) - eff_oos
         preds_store: Dict[str, Dict[str, List[np.ndarray]]] = {
             a: {"ret": [], "q10_raw": [], "q90": [], "w": [], "var_aci": []}
-            for a in list(architectures) + ["moe"]
+            for a in list(architectures)
         }
         y_oos_chunks: List[np.ndarray] = []
         date_oos_chunks: List[np.ndarray] = []
@@ -314,43 +314,7 @@ def run_train_mode(
                 preds_store[arch]["w"].append(te_p["weight"])
                 preds_store[arch]["var_aci"].append(var_aci)
 
-            reg_va = X_win_scaled[n_tr : n_tr + n_va][:, reg_indices]
-            reg_te = X_win_scaled[n_tr + n_va :][:, reg_indices]
-            moe, moe_cqr, _ = fit_regime_gated_moe(
-                regime_val=reg_va,
-                expert_preds_val=expert_va_preds,
-                y_val=y_va_s,
-                expert_names=architectures,
-                tc_bps=tc_bps,
-            )
-            with torch.no_grad():
-                moe_out = moe(
-                    torch.tensor(reg_te, dtype=torch.float32),
-                    torch.tensor(
-                        np.stack([expert_te_preds[a]["points"] for a in architectures], axis=1),
-                        dtype=torch.float32,
-                    ),
-                    torch.tensor(
-                        np.stack([expert_te_preds[a]["quantiles"] for a in architectures], axis=1),
-                        dtype=torch.float32,
-                    ),
-                    torch.tensor(
-                        np.stack([expert_te_preds[a]["weight"] for a in architectures], axis=1),
-                        dtype=torch.float32,
-                    ),
-                )
-            moe_pts = moe_out["points"].numpy()
-            moe_q = moe_out["quantiles"].numpy()
-            moe_w = moe_out["weight"].numpy()
-            moe_pi = moe_out["gate_weights"].numpy()
-            moe_var_aci, _ = _evaluate_online_aci(moe_cqr, y_te_s[:, 1], moe_q[:, 0])
-
-            moe_gate_chunks.append(moe_pi)
-            preds_store["moe"]["ret"].append(moe_pts[:, 1])
-            preds_store["moe"]["q10_raw"].append(moe_q[:, 0])
-            preds_store["moe"]["q90"].append(moe_q[:, 2])
-            preds_store["moe"]["w"].append(moe_w)
-            preds_store["moe"]["var_aci"].append(moe_var_aci)
+            # FSE-MambaFormer replaces external RegimeGatedMoE
 
             elapsed = time.perf_counter() - t_fold
             print(
@@ -363,7 +327,7 @@ def run_train_mode(
         dates_oos = np.concatenate(date_oos_chunks)
         oos_cols: Dict[str, Any] = {"trade_date": dates_oos, "realized_return": y_oos}
 
-        for name in list(architectures) + ["moe"]:
+        for name in list(architectures):
             p_ret = np.concatenate(preds_store[name]["ret"])
             p_var = np.concatenate(preds_store[name]["var_aci"])
             p_q90 = np.concatenate(preds_store[name]["q90"])
@@ -442,24 +406,7 @@ def run_train_mode(
             metrics={**train_info, **benchmark_metrics.get(arch, {})},
         )
 
-    reg_va_final = X_prod_scaled[n_tr_final:][:, reg_indices]
-    moe_final, moe_cqr_final, avg_gate = fit_regime_gated_moe(
-        regime_val=reg_va_final,
-        expert_preds_val=final_va_preds,
-        y_val=y_prod[n_tr_final:],
-        expert_names=architectures,
-        tc_bps=tc_bps,
-    )
-    mgr.save_moe_bundle(
-        sentiment_source=sentiment_source,
-        moe=moe_final,
-        cqr=moe_cqr_final,
-        expert_names=architectures,
-        regime_features=regime_cols,
-        as_of_date=as_of_date,
-        avg_gate_weights=avg_gate,
-        metrics=benchmark_metrics.get("moe", {}),
-    )
+    avg_gate: Dict[str, float] = {}
 
     live_payload = run_predict_mode(
         df=df,
@@ -567,50 +514,26 @@ def run_predict_mode(
             "checkpoint_as_of_date": bundle["as_of_date"],
         }
 
-    moe_live: Dict[str, Any] = {}
-    if mgr.moe_path(sentiment_source).exists():
-        moe_bundle = mgr.load_moe_bundle(sentiment_source)
-        reg_feats = moe_bundle["regime_features"]
-        reg_vec = np.array([[last_scaled_by_name.get(c, 0.0) for c in reg_feats]], dtype=np.float32)
-
-        with torch.no_grad():
-            moe_out = moe_bundle["moe"](
-                torch.tensor(reg_vec, dtype=torch.float32),
-                torch.tensor(np.stack(expert_pts_list, axis=0)[None, :, :], dtype=torch.float32),
-                torch.tensor(np.stack(expert_q_list, axis=0)[None, :, :], dtype=torch.float32),
-                torch.tensor(np.array(expert_w_list, dtype=np.float32)[None, :], dtype=torch.float32),
-            )
-        m_pts = moe_out["points"][0].numpy()
-        m_qs = moe_out["quantiles"][0].numpy()
-        m_w = float(np.clip(moe_out["weight"][0].item(), 0.0, 1.0))
-        m_pi = moe_out["gate_weights"][0].numpy()
-        m_var10 = float(moe_bundle["cqr"].calibrate_lower_var(np.array([m_qs[0]]))[0])
-        gate_map = {
-            moe_bundle["expert_names"][i]: round(float(m_pi[i]), 4)
-            for i in range(len(moe_bundle["expert_names"]))
-        }
-        moe_live = {
-            "as_of_date": as_of_date,
-            "target_date": target_date,
-            "model_used": "FSE-RegimeMoE",
-            "pred_S_t": round(float(m_pts[0]), 5),
-            "pred_avg_return": round(float(np.clip(m_pts[1], -0.07, 0.07)), 6),
-            "pred_log_volume": round(float(m_pts[2]), 5),
-            "var_10": round(m_var10, 6),
-            "q50": round(float(m_qs[1]), 6),
-            "q90": round(float(m_qs[2]), 6),
-            "portfolio_weight": round(m_w, 4),
-            "regime_gate_weights": gate_map,
-            "cqr_alpha_current": round(float(moe_bundle["cqr"].alpha_current), 4),
-        }
-    else:
-        first_arch = architectures[0]
-        moe_live = {
-            "as_of_date": as_of_date,
-            "target_date": target_date,
-            "model_used": first_arch,
-            **per_model_live[first_arch],
-        }
+    primary_arch = "mambaformer" if "mambaformer" in per_model_live else (
+        "transformer" if "transformer" in per_model_live else architectures[0]
+    )
+    primary_label = "FSE-MambaFormer" if primary_arch == "mambaformer" else primary_arch
+    primary_bundle = mgr.load_model_bundle(primary_arch, sentiment_source)
+    p_live = per_model_live[primary_arch]
+    moe_live = {
+        "as_of_date": as_of_date,
+        "target_date": target_date,
+        "model_used": primary_label,
+        "primary_arch": primary_arch,
+        "pred_S_t": p_live["pred_S_t"],
+        "pred_avg_return": p_live["pred_avg_return"],
+        "pred_log_volume": p_live["pred_log_volume"],
+        "var_10": p_live["var_10"],
+        "q50": p_live["q50"],
+        "q90": p_live["q90"],
+        "portfolio_weight": p_live["portfolio_weight"],
+        "cqr_alpha_current": round(float(primary_bundle["cqr"].alpha_current), 4),
+    }
 
     payload = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -635,7 +558,7 @@ def main() -> int:
         description="FSE Multi-Architecture Benchmark, Overwrite Train & Fast Predict"
     )
     parser.add_argument("--mode", choices=["train", "predict"], required=True)
-    parser.add_argument("--models", default="ann,bilstm,transformer,mamba")
+    parser.add_argument("--models", default="ann,bilstm,transformer,mamba,mambaformer")
     parser.add_argument("--sentiment-source", default="model", choices=["model", "gemini"])
     parser.add_argument(
         "--data-path",

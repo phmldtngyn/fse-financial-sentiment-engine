@@ -24,6 +24,7 @@ MODEL_LABELS = {
     "bilstm": "Bi-LSTM Enc–Dec",
     "transformer": "Transformer",
     "mamba": "Mamba-Lite (S6)",
+    "mambaformer": "FSE-MambaFormer",
     "moe": "FSE-RegimeMoE",
     "buy_and_hold": "Buy & Hold",
 }
@@ -33,7 +34,8 @@ MODEL_COLORS = {
     "bilstm": "#2563EB",
     "transformer": "#7C3AED",
     "mamba": "#059669",
-    "moe": "#9B1C1C",
+    "mambaformer": "#9B1C1C",
+    "moe": "#B45309",
     "buy_and_hold": "#9CA3AF",
 }
 
@@ -76,7 +78,7 @@ def plot_equity_and_drawdown(
         2, 1, figsize=(11, 7.2), sharex=True, gridspec_kw={"height_ratios": [2.2, 1.0]}
     )
 
-    series_order = ["moe", "mamba", "transformer", "ann", "bilstm", "buy_and_hold"]
+    series_order = ["mambaformer", "transformer", "mamba", "ann", "bilstm", "buy_and_hold"]
     for key in series_order:
         if key == "buy_and_hold":
             w = np.ones_like(y)
@@ -91,7 +93,7 @@ def plot_equity_and_drawdown(
             dw = np.abs(np.diff(w, prepend=0.0))
             net_r = w * y - (tc_bps / 10000.0) * dw
             ls = "-"
-            lw = 2.6 if key == "moe" else 1.7
+            lw = 2.6 if key == "mambaformer" else 1.65
 
         eq = np.cumprod(1.0 + net_r)
         peak = np.maximum.accumulate(eq)
@@ -127,7 +129,7 @@ def plot_benchmark_bars(
         return None
 
     _apply_clean_style()
-    keys = [k for k in ["ann", "bilstm", "transformer", "mamba", "moe", "buy_and_hold"] if k in metrics]
+    keys = [k for k in ["ann", "bilstm", "transformer", "mamba", "mambaformer", "buy_and_hold"] if k in metrics]
     if not keys:
         return None
 
@@ -249,6 +251,42 @@ def plot_var10_tail_risk(
     return out_path
 
 
+
+def plot_portfolio_weights_comparison(
+    oos_df: pd.DataFrame,
+    out_path: Path,
+) -> Optional[Path]:
+    """Chart 3: Dynamic portfolio allocation w_t of FSE-MambaFormer vs top baselines."""
+    if oos_df.empty:
+        return None
+    _apply_clean_style()
+    dates = pd.to_datetime(oos_df["trade_date"]) if "trade_date" in oos_df.columns else np.arange(len(oos_df))
+    fig, ax = plt.subplots(figsize=(11, 4.6))
+    plotted = False
+    for key in ["mambaformer", "transformer", "mamba", "ann"]:
+        col = f"w_{key}"
+        if col not in oos_df.columns:
+            continue
+        w = np.clip(oos_df[col].to_numpy(dtype=np.float64), 0.0, 1.0) * 100.0
+        lw = 2.4 if key == "mambaformer" else 1.4
+        alpha = 0.95 if key == "mambaformer" else 0.72
+        ax.plot(dates, w, label=MODEL_LABELS.get(key, key), color=MODEL_COLORS.get(key, "#374151"), linewidth=lw, alpha=alpha)
+        plotted = True
+    if not plotted:
+        plt.close(fig)
+        return None
+    ax.set_ylim(0, 105)
+    ax.set_ylabel("Tỷ trọng cổ phiếu ngân hàng w_t (%)")
+    ax.set_xlabel("Ngày giao dịch (OOS)")
+    ax.set_title("Diễn biến Tỷ trọng Phân bổ Danh mục Động — FSE-MambaFormer và các Mô hình Đối chiếu")
+    ax.legend(loc="lower left", ncol=4, fontsize=9)
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    return out_path
+
+
 def generate_all_report_figures(
     report_dir: Path | str,
     metrics: Dict[str, Dict[str, float]],
@@ -269,10 +307,13 @@ def generate_all_report_figures(
     if p2:
         created.append("figures/02_model_benchmark_bars.png")
     if oos_df is not None and not oos_df.empty:
-        p3 = plot_moe_regime_weights(oos_df, fig_dir / "03_moe_regime_weights.png")
+        p3 = plot_portfolio_weights_comparison(oos_df, fig_dir / "03_portfolio_weights_oos.png")
         if p3:
-            created.append("figures/03_moe_regime_weights.png")
-        p4 = plot_var10_tail_risk(oos_df, fig_dir / "04_var10_tail_risk.png", model_key="moe")
+            created.append("figures/03_portfolio_weights_oos.png")
+        primary_key = "mambaformer" if "var10_mambaformer" in oos_df.columns else (
+            "transformer" if "var10_transformer" in oos_df.columns else "moe"
+        )
+        p4 = plot_var10_tail_risk(oos_df, fig_dir / "04_var10_tail_risk.png", model_key=primary_key)
         if p4:
             created.append("figures/04_var10_tail_risk.png")
     return created

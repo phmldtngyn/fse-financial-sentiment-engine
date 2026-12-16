@@ -220,7 +220,7 @@ def main() -> int:
         description="FSE Engine Orchestrator — Split into --mode train & --mode predict (outputs to report/)"
     )
     parser.add_argument("--mode", choices=["train", "predict"], required=True)
-    parser.add_argument("--models", default="ann,bilstm,transformer,mamba")
+    parser.add_argument("--models", default="ann,bilstm,transformer,mamba,mambaformer")
     parser.add_argument("--seq-len", type=int, default=20)
     parser.add_argument(
         "--sentiment-source",

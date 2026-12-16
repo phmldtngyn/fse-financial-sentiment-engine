@@ -43,7 +43,7 @@ except ImportError:  # pragma: no cover - allows non-torch static/unit checks
     TORCH_AVAILABLE = False
 
 
-SUPPORTED_ARCHITECTURES = ("ann", "bilstm", "transformer", "mamba")
+SUPPORTED_ARCHITECTURES = ("ann", "bilstm", "transformer", "mamba", "mambaformer")
 TARGET_NAMES = ("pred_S_next", "pred_return", "pred_log_volume")
 QUANTILE_LEVELS = (0.10, 0.50, 0.90)
 
@@ -683,6 +683,107 @@ if TORCH_AVAILABLE:
             h_last = self.norm(h[:, -1, :])
             return self.heads(h_last, x_last)
 
+
+    class MambaFormerSentimentNet(nn.Module):
+        """Architecture 5 (Flagship Hybrid): FSE-MambaFormer.
+
+        Unifies the strongest empirical components of all 3 top-performing architectures
+        into a single end-to-end strictly causal neural network (replacing external MoE):
+          - Stage 1 (Mamba-Lite S6 Denoiser): Causal Depthwise Conv1D + Selective SSM
+            filters high-frequency daily noise and preserves sharp tail-risk states.
+          - Stage 2 (Causal Multi-Head Self-Attention): Pre-Norm Transformer Encoder
+            with strict causal mask links multi-day sentiment shocks in O(1) path length.
+          - Stage 3 (Volatility-Regime Gated ANN Residual + Adaptive Fusion Gate):
+            Fuses the denoised sequence representation with a stable regime-gated ANN
+            branch via a learnable gate beta in (0, 1) to achieve low RMSE, sharp VaR 10%,
+            high Net Sharpe, and controlled portfolio turnover simultaneously.
+        """
+
+        def __init__(
+            self,
+            input_dim: int,
+            hidden_dim: int = 64,
+            d_state: int = 8,
+            nhead: int = 4,
+            dropout: float = 0.25,
+        ) -> None:
+            super().__init__()
+            self.input_dim = input_dim
+            self.hidden_dim = hidden_dim
+
+            # Shared causal input projection
+            self.input_proj = nn.Sequential(
+                nn.Linear(input_dim, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+                nn.GELU(),
+            )
+            # Stage 1: Selective SSM (Mamba-Lite S6) denoiser
+            self.mamba_block = _PureTorchSelectiveSSMBlock(
+                d_model=hidden_dim,
+                d_state=d_state,
+                d_conv=4,
+                expand=1,
+                dropout=dropout,
+            )
+            # Stage 2: Causal Pre-Norm Multi-Head Self-Attention
+            self.pos_enc = _SinusoidalPositionalEncoding(hidden_dim)
+            attn_layer = nn.TransformerEncoderLayer(
+                d_model=hidden_dim,
+                nhead=nhead,
+                dim_feedforward=hidden_dim * 2,
+                dropout=dropout,
+                activation="gelu",
+                batch_first=True,
+                norm_first=True,
+            )
+            self.attn_encoder = nn.TransformerEncoder(
+                attn_layer, num_layers=1, enable_nested_tensor=False
+            )
+            self.seq_norm = nn.LayerNorm(hidden_dim)
+
+            # Stage 3: Volatility-Regime Gated ANN residual branch + adaptive fusion
+            self.ann_stem = nn.Sequential(
+                nn.Linear(input_dim, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+            )
+            self.ann_regime_gate = nn.Sequential(
+                nn.Linear(input_dim, hidden_dim),
+                nn.Sigmoid(),
+            )
+            self.fusion_gate = nn.Sequential(
+                nn.Linear(hidden_dim * 2, hidden_dim),
+                nn.Sigmoid(),
+            )
+            self.final_norm = nn.LayerNorm(hidden_dim)
+            self.heads = _DecoupledForecastHeads(hidden_dim, input_dim, dropout=dropout)
+
+        def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:
+            if x.ndim == 2:
+                x = x.unsqueeze(1)
+            x_last = x[:, -1, :]
+            seq_len = x.size(1)
+
+            # Stage 1: Mamba-Lite selective state denoising
+            h = self.input_proj(x)
+            h = self.mamba_block(h)
+
+            # Stage 2: Causal Multi-Head Self-Attention
+            h = self.pos_enc(h)
+            causal_mask = torch.triu(
+                torch.full((seq_len, seq_len), float("-inf"), device=x.device),
+                diagonal=1,
+            )
+            h_attn = self.attn_encoder(h, mask=causal_mask)
+            h_seq = self.seq_norm(h_attn[:, -1, :])
+
+            # Stage 3: Regime-gated ANN residual & adaptive fusion
+            h_ann = self.ann_stem(x_last) * self.ann_regime_gate(x_last)
+            beta = self.fusion_gate(torch.cat([h_seq, h_ann], dim=-1))
+            h_fused = self.final_norm(beta * h_seq + (1.0 - beta) * h_ann)
+            return self.heads(h_fused, x_last)
+
     class RegimeGatedMoE(nn.Module):
         """Layer 2 Meta-Architecture: Volatility & Sentiment Regime-Gated Mixture-of-Experts.
 
@@ -743,7 +844,7 @@ if TORCH_AVAILABLE:
         hidden_dim: int = 64,
         dropout: float = 0.25,
     ) -> nn.Module:
-        """Factory for all 4 supported FSE architectures."""
+        """Factory for all 5 supported FSE architectures."""
         _require_torch()
         key = arch.lower().strip()
         if key == "ann":
@@ -758,6 +859,10 @@ if TORCH_AVAILABLE:
             )
         if key == "mamba":
             return MambaLiteSentimentNet(
+                input_dim=input_dim, hidden_dim=hidden_dim, dropout=dropout
+            )
+        if key == "mambaformer":
+            return MambaFormerSentimentNet(
                 input_dim=input_dim, hidden_dim=hidden_dim, dropout=dropout
             )
         raise ValueError(

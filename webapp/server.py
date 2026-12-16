@@ -58,7 +58,7 @@ def resolve_predict_command() -> list[str]:
             "--mode",
             "predict",
             "--models",
-            "ann,bilstm,transformer,mamba",
+            "ann,bilstm,transformer,mamba,mambaformer",
             "--sentiment-source",
             "model",
         ]

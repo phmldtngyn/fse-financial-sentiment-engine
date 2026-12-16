@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-16T08:25:45.275331+00:00",
+  "generated_at": "2026-12-16T13:54:30.819349+00:00",
   "sentiment_source": "model",
   "as_of_date": "2026-04-14",
   "seq_len": 20,
@@ -7,7 +7,8 @@
     "ann",
     "bilstm",
     "transformer",
-    "mamba"
+    "mamba",
+    "mambaformer"
   ],
   "metrics": {
     "ann": {
@@ -66,19 +67,19 @@
       "turnover": 0.04139,
       "mean_weight": 0.4588
     },
-    "moe": {
-      "rmse": 0.014559,
-      "r2_oos": 0.03748,
-      "hit_rate": 0.565,
+    "mambaformer": {
+      "rmse": 0.014967,
+      "r2_oos": -0.01715,
+      "hit_rate": 0.505,
       "var10_breach_rate": 0.0975,
       "kupiec_p": 0.8671,
-      "christoffersen_ind_p": 0.0,
-      "interval_score": 0.052716,
-      "gross_sharpe": 1.4582,
-      "net_sharpe": 1.3463,
-      "max_drawdown": -0.1503,
-      "turnover": 0.03306,
-      "mean_weight": 0.4801
+      "christoffersen_ind_p": 0.0005,
+      "interval_score": 0.053219,
+      "gross_sharpe": 1.7311,
+      "net_sharpe": 1.5526,
+      "max_drawdown": -0.108,
+      "turnover": 0.04555,
+      "mean_weight": 0.4181
     },
     "buy_and_hold": {
       "rmse": 0.01484,
@@ -95,29 +96,19 @@
       "mean_weight": 1.0
     }
   },
-  "moe_avg_gate_weights": {
-    "ann": 0.2336934208869934,
-    "bilstm": 0.1679999828338623,
-    "transformer": 0.3736332058906555,
-    "mamba": 0.22467339038848877
-  },
+  "moe_avg_gate_weights": {},
   "live_forecast": {
     "as_of_date": "2026-04-14",
     "target_date": "2026-04-15",
-    "model_used": "FSE-RegimeMoE",
-    "pred_S_t": 0.22607,
-    "pred_avg_return": 0.001437,
-    "pred_log_volume": 19.36591,
-    "var_10": -0.009715,
-    "q50": 0.002311,
-    "q90": 0.014179,
-    "portfolio_weight": 0.5495,
-    "regime_gate_weights": {
-      "ann": 0.2966,
-      "bilstm": 0.3325,
-      "transformer": 0.1908,
-      "mamba": 0.1802
-    },
+    "model_used": "FSE-MambaFormer",
+    "primary_arch": "mambaformer",
+    "pred_S_t": 0.44075,
+    "pred_avg_return": 0.00094,
+    "pred_log_volume": 19.31609,
+    "var_10": -0.013124,
+    "q50": 0.000303,
+    "q90": 0.01258,
+    "portfolio_weight": 0.5129,
     "cqr_alpha_current": 0.1
   }
 }
