@@ -1,0 +1,74 @@
+{
+  "generated_at": "2026-12-16T07:46:58.477528+00:00",
+  "mode": "predict",
+  "sentiment_source": "model",
+  "live_forecast": {
+    "as_of_date": "2026-04-14",
+    "target_date": "2026-04-15",
+    "model_used": "FSE-RegimeMoE",
+    "pred_S_t": -0.00175,
+    "pred_avg_return": -0.135818,
+    "pred_log_volume": 1.07537,
+    "var_10": 0.004606,
+    "q50": -0.001243,
+    "q90": 0.664811,
+    "portfolio_weight": 0.5083,
+    "regime_gate_weights": {
+      "ann": 0.1091,
+      "bilstm": 0.1285,
+      "transformer": 0.6215,
+      "mamba": 0.141
+    },
+    "cqr_alpha_current": 0.1
+  },
+  "per_model_forecasts": {
+    "ann": {
+      "pred_S_t": -0.16062,
+      "pred_avg_return": -0.08068,
+      "pred_log_volume": 0.51368,
+      "q10_raw": -0.745835,
+      "q50": -0.022333,
+      "q90": 0.562326,
+      "var_10": -0.075716,
+      "portfolio_weight": 0.5039,
+      "checkpoint_trained_at": "2026-12-16T07:46:28.864642+00:00",
+      "checkpoint_as_of_date": "2026-04-14"
+    },
+    "bilstm": {
+      "pred_S_t": -0.033,
+      "pred_avg_return": 0.118401,
+      "pred_log_volume": 0.54429,
+      "q10_raw": -0.484416,
+      "q50": -0.021154,
+      "q90": 0.496948,
+      "var_10": -0.011763,
+      "portfolio_weight": 0.5382,
+      "checkpoint_trained_at": "2026-12-16T07:46:33.988351+00:00",
+      "checkpoint_as_of_date": "2026-04-14"
+    },
+    "transformer": {
+      "pred_S_t": -0.05972,
+      "pred_avg_return": -0.200084,
+      "pred_log_volume": 1.44006,
+      "q10_raw": -0.631998,
+      "q50": -0.010682,
+      "q90": 0.694302,
+      "var_10": -0.010491,
+      "portfolio_weight": 0.5023,
+      "checkpoint_trained_at": "2026-12-16T07:46:39.138587+00:00",
+      "checkpoint_as_of_date": "2026-04-14"
+    },
+    "mamba": {
+      "pred_S_t": 0.40521,
+      "pred_avg_return": -0.126822,
+      "pred_log_volume": 0.38604,
+      "q10_raw": -0.577836,
+      "q50": 0.074837,
+      "q90": 0.767057,
+      "var_10": 0.01663,
+      "portfolio_weight": 0.5111,
+      "checkpoint_trained_at": "2026-12-16T07:46:50.287786+00:00",
+      "checkpoint_as_of_date": "2026-04-14"
+    }
+  }
+}
