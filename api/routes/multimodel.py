@@ -1,13 +1,4 @@
-"""Web-App-Ready FastAPI Routes for FSE Multi-Model & Regime-Gated MoE Outputs.
-
-Mount in ``api/main.py`` (or ``api/main.py``) with:
-    from api.routes.multimodel import router as multimodel_router
-    app.include_router(multimodel_router)
-
-All endpoints read directly from standardized JSON files produced by
-``orchestrator/run_pipeline.py --mode train`` or ``--mode predict`` so frontend
-Web Apps (React / Next.js / Streamlit) stay completely decoupled from training.
-"""
+"""Web-App-Ready FastAPI Routes reading directly from top-level ``report/``."""
 
 from __future__ import annotations
 
@@ -15,9 +6,11 @@ import json
 from pathlib import Path
 from typing import Any, Dict
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 
 ROOT = Path(__file__).resolve().parents[2]
+REPORT_DIR = ROOT / "report"
 router = APIRouter(prefix="/api/multimodel", tags=["FSE Multi-Model & WebApp"])
 
 
@@ -32,39 +25,45 @@ def _read_json_or_404(path: Path, hint: str) -> Dict[str, Any]:
 
 @router.get("/webapp-payload")
 def get_webapp_payload() -> Dict[str, Any]:
-    """Return the unified Web-App payload (live forecast, benchmark, checkpoints, health, ledger)."""
+    """Return the single unified Web-App payload from ``report/webapp_payload.json``."""
     return _read_json_or_404(
-        ROOT / "data/processed/webapp_payload.json",
+        REPORT_DIR / "webapp_payload.json",
         "Run `python orchestrator/run_pipeline.py --mode train` or `--mode predict` first.",
     )
 
 
 @router.get("/live")
-def get_live_forecast(
-    sentiment_source: str = Query("model", pattern="^(model|gemini)$"),
-) -> Dict[str, Any]:
-    """Return the latest T+1 FSE-RegimeMoE forecast and per-architecture breakdown."""
+def get_live_forecast() -> Dict[str, Any]:
+    """Return the latest T+1 FSE-RegimeMoE forecast from ``report/live_forecast.json``."""
     return _read_json_or_404(
-        ROOT / "data/processed/ann_dynamics" / sentiment_source / "live_forecast_latest.json",
-        f"Run `python orchestrator/run_pipeline.py --mode predict --sentiment-source {sentiment_source}`.",
+        REPORT_DIR / "live_forecast.json",
+        "Run `python orchestrator/run_pipeline.py --mode predict` first.",
     )
 
 
 @router.get("/benchmark")
-def get_benchmark(
-    sentiment_source: str = Query("model", pattern="^(model|gemini)$"),
-) -> Dict[str, Any]:
-    """Return the 4-architecture + FSE-RegimeMoE Walk-Forward OOS benchmark table."""
+def get_benchmark() -> Dict[str, Any]:
+    """Return the 4-architecture + FSE-RegimeMoE OOS benchmark from ``report/benchmark_metrics.json``."""
     return _read_json_or_404(
-        ROOT / "data/processed/ann_dynamics" / sentiment_source / "multimodel_benchmark.json",
-        f"Run `python orchestrator/run_pipeline.py --mode train --sentiment-source {sentiment_source}`.",
+        REPORT_DIR / "benchmark_metrics.json",
+        "Run `python orchestrator/run_pipeline.py --mode train` first.",
     )
 
 
 @router.get("/checkpoints")
 def get_checkpoints_manifest() -> Dict[str, Any]:
-    """Return the manifest of currently overwritten checkpoints under checkpoints/latest/."""
+    """Return the manifest of currently overwritten checkpoints under ``checkpoints/latest/``."""
     return _read_json_or_404(
         ROOT / "checkpoints/latest/manifest.json",
-        "Run `python orchestrator/run_pipeline.py --mode train` to create latest checkpoints.",
+        "Run `python orchestrator/run_pipeline.py --mode train` first.",
     )
+
+
+@router.get("/figures/{filename}")
+def get_figure(filename: str) -> FileResponse:
+    """Serve any generated 300-DPI PNG chart from ``report/figures/`` for the Web App."""
+    safe_name = Path(filename).name
+    target = REPORT_DIR / "figures" / safe_name
+    if not target.exists() or target.suffix.lower() != ".png":
+        raise HTTPException(status_code=404, detail=f"Figure not found: {safe_name}")
+    return FileResponse(target, media_type="image/png")

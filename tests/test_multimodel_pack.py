@@ -1,13 +1,13 @@
 """Automated verification suite for fse_multimodel_pack.
 
 Verifies:
-  1. Strictly causal windowing & feature augmentation (sentiment_variance, news_count).
+  1. Strictly causal windowing, feature augmentation & CausalScalerState inverse_transform.
   2. OnlineAdaptiveCQR (TCP/ACI) adaptation + Winkler Interval Score + Kupiec/Christoffersen.
-  3. Compact 3-group evaluation metrics calculation.
+  3. Unified reporting & visualization package (report/ folder + 4 300-DPI PNG charts).
   4. All 4 neural architectures (ANN, Bi-LSTM Enc-Dec, Transformer, Mamba-Lite) forward/backward
      & strict zero-leakage causality test (when PyTorch is installed).
-  5. RegimeGatedMoE dynamic gating weights sum to 1.0 (when PyTorch is installed).
-  6. Atomic overwrite guarantee in LatestCheckpointManager + end-to-end --mode train -> --mode predict.
+  5. Atomic overwrite guarantee in LatestCheckpointManager + end-to-end --mode train -> --mode predict
+     writing cleanly into top-level report/ (when PyTorch is installed).
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from src.models.sequence_sentiment_models import (
     compute_interval_score,
     kupiec_pof_pvalue,
 )
+from src.reporting import build_full_report_bundle
 
 
 def _synthetic_df(n_days: int = 120, seed: int = 7) -> pd.DataFrame:
@@ -72,6 +73,24 @@ class TestCausalUtilitiesAndCQR(unittest.TestCase):
 
         # Windows 0..29 must be BIT-EXACT identical
         np.testing.assert_array_equal(seq_orig[:30], seq_pert[:30])
+
+    def test_causal_target_scaler_roundtrip(self) -> None:
+        rng = np.random.default_rng(12)
+        # Simulate mixed-scale targets: avg_return (~0.01), S_t (~0.3), log_volume (~18.8)
+        Y = np.column_stack(
+            [
+                rng.normal(0.0005, 0.014, size=200),
+                rng.normal(0.05, 0.25, size=200),
+                rng.normal(18.8, 0.45, size=200),
+            ]
+        ).astype(np.float32)
+        scaler = CausalScalerState.fit(Y[:150], feature_names=["avg_return", "S_t", "log_volume"])
+        Y_z = scaler.transform(Y)
+        Y_back = scaler.inverse_transform(Y_z)
+        np.testing.assert_allclose(Y_back, Y, rtol=1e-5, atol=1e-5)
+
+        col0_back = scaler.inverse_transform_col(Y_z[:, 0], col_idx=0)
+        np.testing.assert_allclose(col0_back, Y[:, 0], rtol=1e-5, atol=1e-5)
 
     def test_augment_sentiment_density_features(self) -> None:
         df = _synthetic_df(40)
@@ -110,6 +129,126 @@ class TestCausalUtilitiesAndCQR(unittest.TestCase):
             self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["run"], 2)
 
 
+class TestReportingAndVisualizationSuite(unittest.TestCase):
+    def test_build_full_report_bundle_and_four_figures(self) -> None:
+        rng = np.random.default_rng(99)
+        n = 80
+        dates = pd.bdate_range("2025-10-01", periods=n)
+        y = rng.normal(0.0008, 0.014, size=n)
+
+        raw_gates = rng.dirichlet([1.5, 1.5, 3.0, 2.0], size=n)
+        oos_df = pd.DataFrame(
+            {
+                "trade_date": dates.strftime("%Y-%m-%d"),
+                "realized_return": y,
+                "pred_moe": y * 0.25 + rng.normal(0.0, 0.004, size=n),
+                "var10_moe": np.full(n, -0.018) + rng.normal(0.0, 0.002, size=n),
+                "w_ann": np.clip(rng.uniform(0.3, 0.8, size=n), 0.0, 1.0),
+                "w_bilstm": np.clip(rng.uniform(0.3, 0.8, size=n), 0.0, 1.0),
+                "w_transformer": np.clip(rng.uniform(0.4, 0.9, size=n), 0.0, 1.0),
+                "w_mamba": np.clip(rng.uniform(0.4, 0.9, size=n), 0.0, 1.0),
+                "w_moe": np.clip(rng.uniform(0.4, 0.9, size=n), 0.0, 1.0),
+                "gate_ann": raw_gates[:, 0],
+                "gate_bilstm": raw_gates[:, 1],
+                "gate_transformer": raw_gates[:, 2],
+                "gate_mamba": raw_gates[:, 3],
+            }
+        )
+
+        metrics = {}
+        for k, sharpe, rmse in [
+            ("ann", 0.95, 0.0145),
+            ("bilstm", 0.91, 0.0147),
+            ("transformer", 1.16, 0.0138),
+            ("mamba", 1.18, 0.0136),
+            ("moe", 1.22, 0.0134),
+            ("buy_and_hold", 0.89, 0.0148),
+        ]:
+            metrics[k] = {
+                "rmse": rmse,
+                "r2_oos": 0.04 if k != "buy_and_hold" else 0.0,
+                "hit_rate": 0.55,
+                "var10_breach_rate": 0.10,
+                "kupiec_p": 0.85,
+                "christoffersen_ind_p": 0.65,
+                "interval_score": 0.048,
+                "net_sharpe": sharpe,
+                "max_drawdown": -0.17,
+                "turnover": 0.015,
+            }
+
+        benchmark_payload = {
+            "metrics": metrics,
+            "moe_avg_gate_weights": {
+                "ann": 0.15,
+                "bilstm": 0.15,
+                "transformer": 0.40,
+                "mamba": 0.30,
+            },
+        }
+        live_payload = {
+            "sentiment_source": "model",
+            "live_forecast": {
+                "as_of_date": "2026-04-14",
+                "target_date": "2026-04-15",
+                "model_used": "FSE-RegimeMoE",
+                "pred_avg_return": 0.0025,
+                "pred_S_t": 0.14,
+                "pred_log_volume": 18.85,
+                "var_10": -0.0175,
+                "portfolio_weight": 0.62,
+                "regime_gate_weights": {
+                    "ann": 0.15,
+                    "bilstm": 0.15,
+                    "transformer": 0.40,
+                    "mamba": 0.30,
+                },
+            },
+            "per_model_forecasts": {
+                arch: {
+                    "pred_avg_return": 0.002,
+                    "var_10": -0.018,
+                    "portfolio_weight": 0.60,
+                }
+                for arch in ("ann", "bilstm", "transformer", "mamba")
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = Path(tmp) / "report"
+            payload = build_full_report_bundle(
+                report_dir=rep_dir,
+                sentiment_source="model",
+                live_payload=live_payload,
+                benchmark_payload=benchmark_payload,
+                oos_df=oos_df,
+                data_health={"status": "OK", "warnings": [], "errors": []},
+            )
+
+            expected_files = [
+                "summary_report.md",
+                "webapp_payload.json",
+                "benchmark_metrics.csv",
+                "benchmark_metrics.json",
+                "oos_predictions.csv",
+                "live_forecast.md",
+                "live_forecast.json",
+                "figures/01_equity_curves_oos.png",
+                "figures/02_model_benchmark_bars.png",
+                "figures/03_moe_regime_weights.png",
+                "figures/04_var10_tail_risk.png",
+            ]
+            for rel in expected_files:
+                fpath = rep_dir / rel
+                self.assertTrue(fpath.exists(), f"Missing report artifact: {rel}")
+                self.assertGreater(fpath.stat().st_size, 0, f"Empty report artifact: {rel}")
+
+            self.assertEqual(len(payload["figures"]), 4)
+            summary_text = (rep_dir / "summary_report.md").read_text(encoding="utf-8")
+            self.assertIn("FSE-RegimeMoE", summary_text)
+            self.assertIn("figures/01_equity_curves_oos.png", summary_text)
+
+
 @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch not installed in this environment")
 class TestMultiModelPyTorchSuite(unittest.TestCase):
     def test_all_four_architectures_and_strict_causality(self) -> None:
@@ -133,7 +272,6 @@ class TestMultiModelPyTorchSuite(unittest.TestCase):
             self.assertTrue(torch.all(out["quantiles"][:, 1] <= out["quantiles"][:, 2] + 1e-6))
 
     def test_train_overwrite_and_predict_end_to_end(self) -> None:
-        from scripts import __name__ as _  # noqa: F401
         import importlib.util
 
         spec = importlib.util.spec_from_file_location(
@@ -146,7 +284,7 @@ class TestMultiModelPyTorchSuite(unittest.TestCase):
         df = _synthetic_df(120)
         with tempfile.TemporaryDirectory() as tmp:
             ckpt_dir = Path(tmp) / "checkpoints/latest"
-            out_dir = Path(tmp) / "outputs"
+            rep_dir = Path(tmp) / "report"
 
             # Train run #1
             mod.run_train_mode(
@@ -154,7 +292,7 @@ class TestMultiModelPyTorchSuite(unittest.TestCase):
                 architectures=["ann", "bilstm", "transformer", "mamba"],
                 sentiment_source="model",
                 checkpoint_dir=ckpt_dir,
-                output_dir=out_dir,
+                report_dir=rep_dir,
                 seq_len=10,
                 train_window=60,
                 step_size=15,
@@ -175,6 +313,10 @@ class TestMultiModelPyTorchSuite(unittest.TestCase):
                 ],
             )
             first_ts = json.loads((ckpt_dir / "manifest.json").read_text())["updated_at"]
+            self.assertTrue((rep_dir / "summary_report.md").exists())
+            self.assertTrue((rep_dir / "webapp_payload.json").exists())
+            self.assertTrue((rep_dir / "benchmark_metrics.csv").exists())
+            self.assertTrue((rep_dir / "figures/01_equity_curves_oos.png").exists())
 
             # Train run #2 -> MUST overwrite in place (exact same 5 .pt files, newer timestamp)
             mod.run_train_mode(
@@ -182,7 +324,7 @@ class TestMultiModelPyTorchSuite(unittest.TestCase):
                 architectures=["ann", "bilstm", "transformer", "mamba"],
                 sentiment_source="model",
                 checkpoint_dir=ckpt_dir,
-                output_dir=out_dir,
+                report_dir=rep_dir,
                 seq_len=10,
                 train_window=60,
                 step_size=15,
@@ -204,12 +346,12 @@ class TestMultiModelPyTorchSuite(unittest.TestCase):
                 architectures=["ann", "bilstm", "transformer", "mamba"],
                 sentiment_source="model",
                 checkpoint_dir=ckpt_dir,
-                output_dir=out_dir,
+                report_dir=rep_dir,
             )
             lf = pred_res["live_forecast"]
             self.assertEqual(lf["model_used"], "FSE-RegimeMoE")
             self.assertAlmostEqual(sum(lf["regime_gate_weights"].values()), 1.0, places=3)
-            self.assertTrue((out_dir / "model/live_report_latest.md").exists())
+            self.assertTrue((rep_dir / "live_forecast.md").exists())
 
 
 if __name__ == "__main__":

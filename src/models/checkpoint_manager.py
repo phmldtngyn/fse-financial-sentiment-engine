@@ -73,6 +73,8 @@ class LatestCheckpointManager:
         cqr: OnlineAdaptiveCQR,
         seq_len: int,
         as_of_date: str,
+        y_scaler: Optional[CausalScalerState] = None,
+        return_shrinkage: Optional[Dict[str, float]] = None,
         hidden_dim: int = 64,
         dropout: float = 0.25,
         metrics: Optional[Dict[str, Any]] = None,
@@ -94,6 +96,8 @@ class LatestCheckpointManager:
                 {k: v.detach().cpu() for k, v in m.state_dict().items()} for m in models
             ],
             "scaler": scaler.to_dict(),
+            "y_scaler": y_scaler.to_dict() if y_scaler is not None else None,
+            "return_shrinkage": return_shrinkage,
             "cqr": cqr.to_dict(),
             "metrics": metrics or {},
         }
@@ -150,6 +154,8 @@ class LatestCheckpointManager:
             "sentiment_source": bundle["sentiment_source"],
             "models": models,
             "scaler": CausalScalerState.from_dict(bundle["scaler"]),
+            "y_scaler": CausalScalerState.from_dict(bundle["y_scaler"]) if bundle.get("y_scaler") else None,
+            "return_shrinkage": bundle.get("return_shrinkage"),
             "cqr": OnlineAdaptiveCQR.from_dict(bundle["cqr"]),
             "seq_len": int(bundle["seq_len"]),
             "as_of_date": str(bundle["as_of_date"]),

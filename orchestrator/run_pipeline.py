@@ -1,16 +1,14 @@
 """End-to-End Orchestrator for FSE Financial Sentiment Engine.
 
-Cleanly split into 2 daily command modes:
+Cleanly split into 2 daily command modes, with all reports, tables, charts, and
+Web-App JSON payloads consolidated inside the top-level ``report/`` directory
+(peer to ``data/`` and ``checkpoints/``):
 
-  1) FULL DAILY CRAWL + TRAIN (overwrites checkpoints/latest/):
+  1) FULL DAILY CRAWL + TRAIN (overwrites checkpoints/latest/ & rebuilds report/):
        python orchestrator/run_pipeline.py --mode train
 
-  2) FAST DAILY CRAWL + PREDICT (reuses latest trained checkpoints, no re-training):
+  2) FAST DAILY CRAWL + PREDICT (reuses latest checkpoints & refreshes report/):
        python orchestrator/run_pipeline.py --mode predict
-
-Both modes share the exact same causal ingestion & data-health pipeline:
-  crawl news & Vietstock prices -> PhoBERT sentiment -> strict 14:45 HOSE ATC cutoff ->
-  data health check -> (train OR predict) -> PaperTradingLedger sync -> Web-App JSON payload.
 """
 
 from __future__ import annotations
@@ -19,9 +17,8 @@ import argparse
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 import pandas as pd
 
@@ -30,8 +27,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.data.strict_cutoff_guard import align_news_dataframe_strict
+from src.models.checkpoint_manager import LatestCheckpointManager
 from src.monitoring.data_health import run_data_health_check
 from src.monitoring.paper_trader import PaperSignal, PaperTradingLedger
+from src.reporting.report_builder import build_full_report_bundle
 
 
 def _run_py(script_rel: str, extra_args: Optional[List[str]] = None, timeout: int = 7200) -> bool:
@@ -44,11 +43,6 @@ def _run_py(script_rel: str, extra_args: Optional[List[str]] = None, timeout: in
     return True
 
 
-# ---------------------------------------------------------------------------
-# SHARED SEGMENT: Crawl, Price Refresh, Strict 14:45 ATC & Data Health
-# ---------------------------------------------------------------------------
-
-
 def step_ingest_and_prepare(
     skip_crawl: bool = False,
     allow_critical_health: bool = False,
@@ -58,7 +52,6 @@ def step_ingest_and_prepare(
         if not _run_py("orchestrator/run_all.py"):
             return False
 
-    # Strict HOSE 14:45 ATC Cutoff Audit
     news_path = ROOT / "data/processed/news_with_probs.parquet"
     if news_path.exists():
         df = pd.read_parquet(news_path)
@@ -80,7 +73,6 @@ def step_ingest_and_prepare(
                 f"missing_time={report.missing_time_component_rows}"
             )
 
-    # Automated Data Health Gate
     report = run_data_health_check(
         merged_path=ROOT / "data/processed/banking_with_sentiment_vietstock.parquet",
         news_probs_path=ROOT / "data/processed/news_with_probs.parquet",
@@ -96,19 +88,15 @@ def step_ingest_and_prepare(
     return True
 
 
-# ---------------------------------------------------------------------------
-# SEGMENT 1 (--mode train): Full Training + Atomic Overwrite of checkpoints/latest
-# ---------------------------------------------------------------------------
-
-
 def step_train_models(
     sentiment_source: str,
     models: str,
     seq_len: int,
+    report_dir: Path,
     with_econometrics: bool = False,
     skip_walkforward: bool = False,
 ) -> bool:
-    """Train all selected architectures + Regime-Gated MoE & overwrite checkpoints/latest."""
+    """Train selected architectures + MoE, overwrite checkpoints/latest/, compile report/."""
     ok = True
     if with_econometrics:
         for script in (
@@ -134,6 +122,8 @@ def step_train_models(
             src,
             "--seq-len",
             str(seq_len),
+            "--report-dir",
+            str(report_dir),
         ]
         if skip_walkforward:
             extra.append("--skip-walkforward")
@@ -141,16 +131,12 @@ def step_train_models(
     return ok
 
 
-# ---------------------------------------------------------------------------
-# SEGMENT 2 (--mode predict): Fast Inference Using Latest Overwritten Checkpoints
-# ---------------------------------------------------------------------------
-
-
 def step_predict_from_latest(
     sentiment_source: str,
     models: str,
+    report_dir: Path,
 ) -> bool:
-    """Load latest overwritten checkpoints from checkpoints/latest/ and return report."""
+    """Load latest overwritten checkpoints from checkpoints/latest/ and refresh report/."""
     ok = True
     sources = ["model", "gemini"] if sentiment_source == "both" else [sentiment_source]
     for src in sources:
@@ -161,18 +147,18 @@ def step_predict_from_latest(
             models,
             "--sentiment-source",
             src,
+            "--report-dir",
+            str(report_dir),
         ]
         ok = _run_py("scripts/11_benchmark_dl_architectures.py", extra_args=extra) and ok
     return ok
 
 
-# ---------------------------------------------------------------------------
-# POST-STEP: PaperTradingLedger Sync & Standardized Web-App Payload Export
-# ---------------------------------------------------------------------------
-
-
-def step_sync_paper_trading_and_webapp(sentiment_source: str = "model") -> bool:
-    """Settle realized sessions, log today's T+1 forecast, and write webapp_payload.json."""
+def step_sync_paper_trading_and_report(
+    sentiment_source: str = "model",
+    report_dir: Path = ROOT / "report",
+) -> bool:
+    """Settle realized sessions, log T+1 signal, and finalize top-level report/ bundle."""
     ledger = PaperTradingLedger(db_path=ROOT / "data/processed/paper_trading.db")
     merged_path = ROOT / "data/processed/banking_with_sentiment_vietstock.parquet"
 
@@ -188,17 +174,13 @@ def step_sync_paper_trading_and_webapp(sentiment_source: str = "model") -> bool:
                     sentiment_source=sentiment_source,
                 )
 
-    live_candidates = [
-        ROOT / "data/processed/ann_dynamics" / sentiment_source / "live_forecast_latest.json",
-        ROOT / "data/processed/ann_dynamics" / sentiment_source / "ann_academic_report.json",
-    ]
-    report_path = next((p for p in live_candidates if p.exists()), None)
-    if report_path is None:
-        print(f"[run_pipeline] No live forecast JSON found for source={sentiment_source}.")
+    live_json_path = report_dir / "live_forecast.json"
+    if not live_json_path.exists():
+        print(f"[run_pipeline] Missing {live_json_path}; skipping paper-trading sync.")
         return True
 
-    payload = json.loads(report_path.read_text(encoding="utf-8"))
-    live = payload.get("live_forecast") or {}
+    live_payload = json.loads(live_json_path.read_text(encoding="utf-8"))
+    live = live_payload.get("live_forecast") or {}
     if live:
         sig_date = str(live.get("as_of_date") or pd.Timestamp.today().date())
         tgt_date = str(
@@ -217,77 +199,55 @@ def step_sync_paper_trading_and_webapp(sentiment_source: str = "model") -> bool:
         )
         ledger.record_daily_signal(signal)
 
-    # Export standardized Web-App payload combining live forecast, benchmark, health & ledger
     health_path = ROOT / "data/processed/monitoring/health_status.json"
-    bench_path = ROOT / "data/processed/ann_dynamics" / sentiment_source / "multimodel_benchmark.json"
-    manifest_path = ROOT / "checkpoints/latest/manifest.json"
+    health = json.loads(health_path.read_text(encoding="utf-8")) if health_path.exists() else {}
+    mgr = LatestCheckpointManager(ROOT / "checkpoints/latest")
 
-    webapp_payload: Dict[str, Any] = {
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "sentiment_source": sentiment_source,
-        "live_forecast": live,
-        "per_model_forecasts": payload.get("per_model_forecasts", {}),
-        "benchmark": json.loads(bench_path.read_text(encoding="utf-8"))
-        if bench_path.exists()
-        else {},
-        "checkpoints": json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest_path.exists()
-        else {},
-        "data_health": json.loads(health_path.read_text(encoding="utf-8"))
-        if health_path.exists()
-        else {},
-        "paper_trading_summary": ledger.get_summary(sentiment_source=sentiment_source),
-    }
-    webapp_out = ROOT / "data/processed/webapp_payload.json"
-    webapp_out.parent.mkdir(parents=True, exist_ok=True)
-    webapp_out.write_text(
-        json.dumps(webapp_payload, indent=2, ensure_ascii=False), encoding="utf-8"
+    build_full_report_bundle(
+        report_dir=report_dir,
+        sentiment_source=sentiment_source,
+        live_payload=live_payload,
+        checkpoints_manifest=mgr.load_manifest(),
+        data_health=health,
+        paper_trading_summary=ledger.get_summary(sentiment_source=sentiment_source),
     )
-    print(f"[run_pipeline] Updated Web-App payload: {webapp_out}")
+    print(f"[run_pipeline] Compiled complete report bundle -> {report_dir}")
     return True
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="FSE Engine Orchestrator — Split into --mode train & --mode predict"
+        description="FSE Engine Orchestrator — Split into --mode train & --mode predict (outputs to report/)"
     )
-    parser.add_argument(
-        "--mode",
-        choices=["train", "predict"],
-        required=True,
-        help="train: crawl + train + overwrite checkpoints/latest | predict: crawl + infer from latest checkpoints",
-    )
-    parser.add_argument(
-        "--models",
-        default="ann,bilstm,transformer,mamba",
-        help="Comma-separated models to run (ann,bilstm,transformer,mamba)",
-    )
-    parser.add_argument("--seq-len", type=int, default=20, help="Past trading days per sequence")
+    parser.add_argument("--mode", choices=["train", "predict"], required=True)
+    parser.add_argument("--models", default="ann,bilstm,transformer,mamba")
+    parser.add_argument("--seq-len", type=int, default=20)
     parser.add_argument(
         "--sentiment-source",
         default="model",
         choices=["model", "gemini", "both"],
-        help="Primary sentiment source (default: model = fine-tuned PhoBERT-base-v2)",
     )
-    parser.add_argument("--skip-crawl", action="store_true", help="Skip orchestrator/run_all.py crawl")
-    parser.add_argument("--with-econometrics", action="store_true", help="Run scripts/03..09 (train mode)")
-    parser.add_argument("--skip-walkforward", action="store_true", help="Train only latest window (faster)")
+    parser.add_argument("--report-dir", default=str(ROOT / "report"))
+    parser.add_argument("--skip-crawl", action="store_true")
+    parser.add_argument("--with-econometrics", action="store_true")
+    parser.add_argument("--skip-walkforward", action="store_true")
     parser.add_argument("--allow-critical-health", action="store_true")
     args = parser.parse_args()
 
-    # Step 1: Shared Crawl + 14:45 ATC Audit + Data Health
+    report_dir = Path(args.report_dir)
+
     if not step_ingest_and_prepare(
         skip_crawl=args.skip_crawl,
         allow_critical_health=args.allow_critical_health,
     ):
         return 1
 
-    # Step 2: Mode-specific execution
     if args.mode == "train":
         if not step_train_models(
             sentiment_source=args.sentiment_source,
             models=args.models,
             seq_len=args.seq_len,
+            report_dir=report_dir,
             with_econometrics=args.with_econometrics,
             skip_walkforward=args.skip_walkforward,
         ):
@@ -296,13 +256,13 @@ def main() -> int:
         if not step_predict_from_latest(
             sentiment_source=args.sentiment_source,
             models=args.models,
+            report_dir=report_dir,
         ):
             return 3
 
-    # Step 3: Sync Paper-Trading Ledger & Standardized Web-App Payload
     sources = ["model", "gemini"] if args.sentiment_source == "both" else [args.sentiment_source]
     for src in sources:
-        step_sync_paper_trading_and_webapp(sentiment_source=src)
+        step_sync_paper_trading_and_report(sentiment_source=src, report_dir=report_dir)
 
     return 0
 

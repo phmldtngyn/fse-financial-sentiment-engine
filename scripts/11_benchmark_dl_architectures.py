@@ -1,25 +1,27 @@
 """Multi-Architecture Walk-Forward Benchmark, Overwrite Training & Fast Inference
 for FSE Financial Sentiment Engine.
 
-Supports two clear operational modes:
+All reports, tables, Web-App JSON payloads, and 300-DPI figures are saved cleanly into
+the top-level ``report/`` directory (peer to ``data/`` and ``checkpoints/``).
+
+Two operational modes:
   - ``--mode train``:
       1. Runs strictly causal Walk-Forward OOS evaluation across selected models
-         (ann, bilstm, transformer, mamba) + Regime-Gated MoE + Online Adaptive CQR.
-      2. Trains the latest production ensemble on the most recent window and
-         ATOMICALLY OVERWRITES ``checkpoints/latest/``.
-      3. Exports benchmark tables + latest T+1 live forecast JSON & Markdown report.
+         (ann, bilstm, transformer, mamba) + Regime-Gated MoE + Online Adaptive CQR,
+         with strictly causal Target Scaling + Validation Shrinkage.
+      2. Fits the latest production ensemble and ATOMICALLY OVERWRITES ``checkpoints/latest/``.
+      3. Compiles ``report/`` (summary_report.md, webapp_payload.json, benchmark_metrics.csv,
+         oos_predictions.csv, live_forecast.md/json, and 4 charts under ``report/figures/``).
   - ``--mode predict``:
       1. Skips training completely.
       2. Loads the latest overwritten checkpoints from ``checkpoints/latest/``.
-      3. Runs fast T+1 inference on the newest crawled/merged data, updates Online
-         Adaptive CQR if realized returns arrived, and writes ``live_forecast_latest.json``
-         + ``live_report_latest.md``.
+      3. Runs fast T+1 inference and refreshes ``report/live_forecast.*``,
+         ``report/webapp_payload.json``, and ``report/summary_report.md``.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import sys
 import time
@@ -46,6 +48,7 @@ from src.models.sequence_sentiment_models import (
     compute_interval_score,
     kupiec_pof_pvalue,
 )
+from src.reporting.report_builder import build_full_report_bundle
 
 if TORCH_AVAILABLE:
     import torch
@@ -90,28 +93,22 @@ def prepare_supervised_frame(
     sentiment_source: str = "model",
     news_df: Optional[pd.DataFrame] = None,
 ) -> Tuple[pd.DataFrame, List[str], List[str], str, str]:
-    """Prepare strictly causal feature matrix and next-day regression targets.
-
-    Returns (clean_df, feature_cols, regime_cols, date_col, sentiment_col).
-    """
+    """Prepare strictly causal feature matrix and next-day regression targets."""
     date_col = _detect_date_col(df)
     sent_col = _detect_sentiment_col(df, sentiment_source)
     work = df.copy()
     work[date_col] = pd.to_datetime(work[date_col])
     work = work.sort_values(date_col).reset_index(drop=True)
 
-    # Augment causal sentiment density features (ICLR 2026)
     work = augment_sentiment_density_features(
         work, sentiment_col=sent_col, news_df=news_df, date_col=date_col
     )
 
-    # Ensure core target columns exist
     if "avg_return" not in work.columns:
         raise KeyError("Dataset must contain 'avg_return'.")
     if "log_volume" not in work.columns:
         work["log_volume"] = 0.0
 
-    # Add causal lags if minimal dataset is passed
     if "ret_20d_vol" not in work.columns:
         work["ret_20d_vol"] = (
             work["avg_return"].astype(float).rolling(20, min_periods=3).std().fillna(0.0)
@@ -121,7 +118,6 @@ def prepare_supervised_frame(
     if "ret_lag1" not in work.columns:
         work["ret_lag1"] = work["avg_return"].astype(float).shift(1).fillna(0.0)
 
-    # Next-day targets (strictly shifted by -1 so row t predicts t+1)
     work["_y_S_next"] = work[sent_col].astype(float).shift(-1)
     work["_y_ret_next"] = work["avg_return"].astype(float).shift(-1)
     work["_y_vol_next"] = work["log_volume"].astype(float).shift(-1)
@@ -148,28 +144,25 @@ def compute_compact_metrics(
     weights: np.ndarray,
     tc_bps: float = 15.0,
 ) -> Dict[str, float]:
-    """Compute the 3 core metric groups requested by the advisor & 2026 literature."""
+    """Compute the 3 core metric groups: Forecast Accuracy, Tail Risk & Portfolio."""
     y = np.asarray(y_true_ret, dtype=np.float64)
     p = np.asarray(pred_ret, dtype=np.float64)
     w = np.clip(np.asarray(weights, dtype=np.float64), 0.0, 1.0)
     lo = np.asarray(q10_var, dtype=np.float64)
     hi = np.asarray(q90_hi, dtype=np.float64)
 
-    # Group 1: Forecast Accuracy
     rmse = float(np.sqrt(np.mean((y - p) ** 2)))
     ss_res = float(np.sum((y - p) ** 2))
     ss_tot = float(np.sum((y - np.mean(y)) ** 2)) + 1e-12
     r2_oos = float(1.0 - ss_res / ss_tot)
     hit_rate = float(np.mean(np.sign(y) == np.sign(p)))
 
-    # Group 2: Tail Risk (CQR/ACI VaR 10% + Interval Score)
     breaches = (y < lo).astype(np.int64)
     breach_rate = float(np.mean(breaches))
     kupiec_p = kupiec_pof_pvalue(breaches, alpha=0.10)
     christ_p = christoffersen_ind_pvalue(breaches)
     interval_score = compute_interval_score(y, lo, hi, alpha=0.20)
 
-    # Group 3: Portfolio Performance (Net-of-Cost)
     dw = np.abs(np.diff(w, prepend=0.0))
     gross_r = w * y
     net_r = gross_r - (tc_bps / 10000.0) * dw
@@ -203,7 +196,6 @@ def _evaluate_online_aci(
     y_true: np.ndarray,
     q10_raw: np.ndarray,
 ) -> Tuple[np.ndarray, OnlineAdaptiveCQR]:
-    """Run Online Adaptive CQR sequentially across OOS days without leakage."""
     cqr = OnlineAdaptiveCQR.from_dict(cqr_init.to_dict())
     var_out = np.empty(len(y_true), dtype=np.float64)
     for i in range(len(y_true)):
@@ -217,24 +209,24 @@ def run_train_mode(
     architectures: Sequence[str],
     sentiment_source: str,
     checkpoint_dir: Path,
-    output_dir: Path,
+    report_dir: Path,
     seq_len: int = 20,
     train_window: int = 500,
     val_ratio: float = 0.15,
-    step_size: int = 15,
+    step_size: int = 30,
     oos_days: int = 400,
-    n_ensemble: int = 3,
-    hidden_dim: int = 64,
-    max_epochs: int = 40,
+    n_ensemble: int = 2,
+    hidden_dim: int = 32,
+    max_epochs: int = 25,
     tc_bps: float = 15.0,
     news_df: Optional[pd.DataFrame] = None,
     skip_walkforward: bool = False,
 ) -> Dict[str, Any]:
-    """Train all architectures + Regime-Gated MoE, overwrite checkpoints/latest, and report."""
+    """Train all architectures + Regime-Gated MoE, overwrite checkpoints, compile report/."""
     if not TORCH_AVAILABLE:
         raise ImportError("PyTorch is required for --mode train. Install with: pip install torch")
 
-    work, feature_cols, regime_cols, date_col, sent_col = prepare_supervised_frame(
+    work, feature_cols, regime_cols, date_col, _ = prepare_supervised_frame(
         df, sentiment_source=sentiment_source, news_df=news_df
     )
     supervised = work.dropna(subset=["_y_S_next", "_y_ret_next", "_y_vol_next"]).reset_index(
@@ -245,9 +237,9 @@ def run_train_mode(
 
     X_all = supervised[feature_cols].to_numpy(dtype=np.float32)
     y_all = supervised[["_y_S_next", "_y_ret_next", "_y_vol_next"]].to_numpy(dtype=np.float32)
+    dates_all = pd.to_datetime(supervised[date_col]).dt.strftime("%Y-%m-%d").to_numpy()
     reg_indices = [feature_cols.index(c) for c in regime_cols]
 
-    # Adjust window sizes gracefully if dataset is shorter than default 500 + 400
     eff_oos = min(oos_days, max(10, len(supervised) // 4))
     eff_win = min(train_window, max(30, len(supervised) - eff_oos))
     eff_val = max(8, int(round(eff_win * val_ratio)))
@@ -257,7 +249,8 @@ def run_train_mode(
     # Part A: Walk-Forward OOS Benchmark across architectures + MoE
     # ------------------------------------------------------------------
     benchmark_metrics: Dict[str, Dict[str, float]] = {}
-    moe_gate_history: List[np.ndarray] = []
+    oos_df: Optional[pd.DataFrame] = None
+    moe_gate_chunks: List[np.ndarray] = []
 
     if not skip_walkforward and len(supervised) >= eff_win + eff_oos:
         oos_start = len(supervised) - eff_oos
@@ -266,6 +259,7 @@ def run_train_mode(
             for a in list(architectures) + ["moe"]
         }
         y_oos_chunks: List[np.ndarray] = []
+        date_oos_chunks: List[np.ndarray] = []
 
         fold_starts = list(range(oos_start, len(supervised), step_size))
         total_folds = len(fold_starts)
@@ -276,8 +270,8 @@ def run_train_mode(
             tr_end = win_start + eff_tr
             va_end = cursor
 
-            scaler = CausalScalerState.fit(X_all[win_start:tr_end], feature_cols)
-            X_win_scaled = scaler.transform(X_all[win_start:end_test])
+            x_scaler = CausalScalerState.fit(X_all[win_start:tr_end], feature_cols)
+            X_win_scaled = x_scaler.transform(X_all[win_start:end_test])
             X_win_seq = build_causal_sequences(X_win_scaled, seq_len=seq_len)
 
             n_tr = tr_end - win_start
@@ -287,12 +281,13 @@ def run_train_mode(
             X_va_s, y_va_s = X_win_seq[n_tr : n_tr + n_va], y_all[tr_end:va_end]
             X_te_s, y_te_s = X_win_seq[n_tr + n_va :], y_all[va_end:end_test]
             y_oos_chunks.append(y_te_s[:, 1])
+            date_oos_chunks.append(dates_all[va_end:end_test])
 
             expert_va_preds: Dict[str, Dict[str, np.ndarray]] = {}
             expert_te_preds: Dict[str, Dict[str, np.ndarray]] = {}
 
             for arch in architectures:
-                models, cqr, _ = train_single_ensemble(
+                models, y_scaler, ret_shrink, cqr, _ = train_single_ensemble(
                     arch=arch,
                     X_train_seq=X_tr_s,
                     y_train=y_tr_s,
@@ -303,8 +298,12 @@ def run_train_mode(
                     max_epochs=max_epochs,
                     tc_bps=tc_bps,
                 )
-                va_p = predict_ensemble(models, X_va_s, cqr=cqr)
-                te_p = predict_ensemble(models, X_te_s, cqr=cqr)
+                va_p = predict_ensemble(
+                    models, X_va_s, y_scaler=y_scaler, return_shrinkage=ret_shrink, cqr=cqr
+                )
+                te_p = predict_ensemble(
+                    models, X_te_s, y_scaler=y_scaler, return_shrinkage=ret_shrink, cqr=cqr
+                )
                 var_aci, _ = _evaluate_online_aci(cqr, y_te_s[:, 1], te_p["quantiles"][:, 0])
 
                 expert_va_preds[arch] = va_p
@@ -315,7 +314,6 @@ def run_train_mode(
                 preds_store[arch]["w"].append(te_p["weight"])
                 preds_store[arch]["var_aci"].append(var_aci)
 
-            # Fit & evaluate Regime-Gated MoE on this walk-forward fold
             reg_va = X_win_scaled[n_tr : n_tr + n_va][:, reg_indices]
             reg_te = X_win_scaled[n_tr + n_va :][:, reg_indices]
             moe, moe_cqr, _ = fit_regime_gated_moe(
@@ -347,12 +345,13 @@ def run_train_mode(
             moe_pi = moe_out["gate_weights"].numpy()
             moe_var_aci, _ = _evaluate_online_aci(moe_cqr, y_te_s[:, 1], moe_q[:, 0])
 
-            moe_gate_history.append(moe_pi)
+            moe_gate_chunks.append(moe_pi)
             preds_store["moe"]["ret"].append(moe_pts[:, 1])
             preds_store["moe"]["q10_raw"].append(moe_q[:, 0])
             preds_store["moe"]["q90"].append(moe_q[:, 2])
             preds_store["moe"]["w"].append(moe_w)
             preds_store["moe"]["var_aci"].append(moe_var_aci)
+
             elapsed = time.perf_counter() - t_fold
             print(
                 f"[11_benchmark] Fold {fold_idx}/{total_folds} "
@@ -361,16 +360,31 @@ def run_train_mode(
             )
 
         y_oos = np.concatenate(y_oos_chunks)
+        dates_oos = np.concatenate(date_oos_chunks)
+        oos_cols: Dict[str, Any] = {"trade_date": dates_oos, "realized_return": y_oos}
+
         for name in list(architectures) + ["moe"]:
+            p_ret = np.concatenate(preds_store[name]["ret"])
+            p_var = np.concatenate(preds_store[name]["var_aci"])
+            p_q90 = np.concatenate(preds_store[name]["q90"])
+            p_w = np.concatenate(preds_store[name]["w"])
+            oos_cols[f"pred_{name}"] = p_ret
+            oos_cols[f"var10_{name}"] = p_var
+            oos_cols[f"w_{name}"] = p_w
             benchmark_metrics[name] = compute_compact_metrics(
                 y_true_ret=y_oos,
-                pred_ret=np.concatenate(preds_store[name]["ret"]),
-                q10_var=np.concatenate(preds_store[name]["var_aci"]),
-                q90_hi=np.concatenate(preds_store[name]["q90"]),
-                weights=np.concatenate(preds_store[name]["w"]),
+                pred_ret=p_ret,
+                q10_var=p_var,
+                q90_hi=p_q90,
+                weights=p_w,
                 tc_bps=tc_bps,
             )
-        # Buy & Hold reference
+
+        if moe_gate_chunks:
+            gates_mat = np.concatenate(moe_gate_chunks, axis=0)
+            for idx_a, arch in enumerate(architectures):
+                oos_cols[f"gate_{arch}"] = gates_mat[:, idx_a]
+
         benchmark_metrics["buy_and_hold"] = compute_compact_metrics(
             y_true_ret=y_oos,
             pred_ret=np.full_like(y_oos, float(np.mean(y_oos))),
@@ -379,6 +393,7 @@ def run_train_mode(
             weights=np.ones_like(y_oos),
             tc_bps=0.0,
         )
+        oos_df = pd.DataFrame(oos_cols)
 
     # ------------------------------------------------------------------
     # Part B: Fit Final Latest Production Window & ATOMICALLY OVERWRITE
@@ -399,7 +414,7 @@ def run_train_mode(
     final_va_preds: Dict[str, Dict[str, np.ndarray]] = {}
 
     for arch in architectures:
-        models, cqr, train_info = train_single_ensemble(
+        models, y_scaler, ret_shrink, cqr, train_info = train_single_ensemble(
             arch=arch,
             X_train_seq=X_prod_seq[:n_tr_final],
             y_train=y_prod[:n_tr_final],
@@ -410,12 +425,16 @@ def run_train_mode(
             max_epochs=max_epochs,
             tc_bps=tc_bps,
         )
-        final_va_preds[arch] = predict_ensemble(models, X_prod_seq[n_tr_final:], cqr=cqr)
+        final_va_preds[arch] = predict_ensemble(
+            models, X_prod_seq[n_tr_final:], y_scaler=y_scaler, return_shrinkage=ret_shrink, cqr=cqr
+        )
         mgr.save_model_bundle(
             arch=arch,
             sentiment_source=sentiment_source,
             models=models,
             scaler=scaler_final,
+            y_scaler=y_scaler,
+            return_shrinkage=ret_shrink,
             cqr=cqr,
             seq_len=seq_len,
             as_of_date=as_of_date,
@@ -442,19 +461,16 @@ def run_train_mode(
         metrics=benchmark_metrics.get("moe", {}),
     )
 
-    # Run immediate T+1 live prediction from the freshly overwritten checkpoints
     live_payload = run_predict_mode(
         df=df,
         architectures=architectures,
         sentiment_source=sentiment_source,
         checkpoint_dir=checkpoint_dir,
-        output_dir=output_dir,
+        report_dir=report_dir,
         news_df=news_df,
+        write_report=False,
     )
 
-    # Save benchmark summary JSON + Markdown
-    out_src_dir = output_dir / sentiment_source
-    out_src_dir.mkdir(parents=True, exist_ok=True)
     bench_payload = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "sentiment_source": sentiment_source,
@@ -465,10 +481,16 @@ def run_train_mode(
         "moe_avg_gate_weights": avg_gate,
         "live_forecast": live_payload["live_forecast"],
     }
-    (out_src_dir / "multimodel_benchmark.json").write_text(
-        json.dumps(bench_payload, indent=2, ensure_ascii=False), encoding="utf-8"
+
+    build_full_report_bundle(
+        report_dir=report_dir,
+        sentiment_source=sentiment_source,
+        live_payload=live_payload,
+        benchmark_payload=bench_payload,
+        oos_df=oos_df,
+        checkpoints_manifest=mgr.load_manifest(),
+        tc_bps=tc_bps,
     )
-    _write_benchmark_markdown(out_src_dir / "multimodel_benchmark.md", bench_payload)
     return bench_payload
 
 
@@ -477,10 +499,11 @@ def run_predict_mode(
     architectures: Sequence[str],
     sentiment_source: str,
     checkpoint_dir: Path,
-    output_dir: Path,
+    report_dir: Path,
     news_df: Optional[pd.DataFrame] = None,
+    write_report: bool = True,
 ) -> Dict[str, Any]:
-    """Fast inference mode: load latest overwritten checkpoints and generate T+1 report."""
+    """Fast inference mode: load latest overwritten checkpoints and refresh report/."""
     if not TORCH_AVAILABLE:
         raise ImportError("PyTorch is required for --mode predict. Install with: pip install torch")
 
@@ -488,7 +511,7 @@ def run_predict_mode(
     if not mgr.has_latest_checkpoints(architectures, sentiment_source):
         raise FileNotFoundError(
             f"Missing checkpoints in {checkpoint_dir} for {architectures} ({sentiment_source}). "
-            f"Please run `--mode train` first."
+            f"Run `python orchestrator/run_pipeline.py --mode train` first."
         )
 
     work, _, _, date_col, _ = prepare_supervised_frame(
@@ -504,18 +527,25 @@ def run_predict_mode(
     for arch in architectures:
         bundle = mgr.load_model_bundle(arch, sentiment_source)
         scaler: CausalScalerState = bundle["scaler"]
+        y_scaler: Optional[CausalScalerState] = bundle.get("y_scaler")
+        ret_shrink: Optional[Dict[str, float]] = bundle.get("return_shrinkage")
         seq_len: int = bundle["seq_len"]
         f_names = scaler.feature_names
 
-        # Align columns strictly to saved feature schema
         aligned_df = work.reindex(columns=f_names, fill_value=0.0).fillna(0.0)
         X_scaled = scaler.transform(aligned_df.tail(seq_len).to_numpy(dtype=np.float32))
-        X_seq = build_causal_sequences(X_scaled, seq_len=seq_len)[-1:]  # shape (1, L, F)
+        X_seq = build_causal_sequences(X_scaled, seq_len=seq_len)[-1:]
 
         if not last_scaled_by_name:
             last_scaled_by_name = {f_names[i]: float(X_scaled[-1, i]) for i in range(len(f_names))}
 
-        pred = predict_ensemble(bundle["models"], X_seq, cqr=bundle["cqr"])
+        pred = predict_ensemble(
+            bundle["models"],
+            X_seq,
+            y_scaler=y_scaler,
+            return_shrinkage=ret_shrink,
+            cqr=bundle["cqr"],
+        )
         pts = pred["points"][0]
         qs = pred["quantiles"][0]
         w_val = float(pred["weight"][0])
@@ -537,7 +567,6 @@ def run_predict_mode(
             "checkpoint_as_of_date": bundle["as_of_date"],
         }
 
-    # Combine via Regime-Gated MoE if available
     moe_live: Dict[str, Any] = {}
     if mgr.moe_path(sentiment_source).exists():
         moe_bundle = mgr.load_moe_bundle(sentiment_source)
@@ -565,7 +594,7 @@ def run_predict_mode(
             "target_date": target_date,
             "model_used": "FSE-RegimeMoE",
             "pred_S_t": round(float(m_pts[0]), 5),
-            "pred_avg_return": round(float(m_pts[1]), 6),
+            "pred_avg_return": round(float(np.clip(m_pts[1], -0.07, 0.07)), 6),
             "pred_log_volume": round(float(m_pts[2]), 5),
             "var_10": round(m_var10, 6),
             "q50": round(float(m_qs[1]), 6),
@@ -591,63 +620,14 @@ def run_predict_mode(
         "per_model_forecasts": per_model_live,
     }
 
-    out_src_dir = output_dir / sentiment_source
-    out_src_dir.mkdir(parents=True, exist_ok=True)
-    (out_src_dir / "live_forecast_latest.json").write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    _write_live_report_markdown(out_src_dir / "live_report_latest.md", payload)
+    if write_report:
+        build_full_report_bundle(
+            report_dir=report_dir,
+            sentiment_source=sentiment_source,
+            live_payload=payload,
+            checkpoints_manifest=mgr.load_manifest(),
+        )
     return payload
-
-
-def _write_benchmark_markdown(path: Path, payload: Dict[str, Any]) -> None:
-    lines = [
-        f"# FSE Multi-Model Walk-Forward Benchmark ({payload['sentiment_source']})",
-        f"- **As-of Date:** `{payload['as_of_date']}` | **Sequence Length (L):** `{payload['seq_len']}`",
-        "",
-        "| Model | RMSE | R2 OOS | Hit Rate | VaR 10% Breach | Kupiec p | Interval Score | Net Sharpe | Max DD | Turnover |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for name, m in payload.get("metrics", {}).items():
-        lines.append(
-            f"| **{name}** | {m['rmse']:.6f} | {m['r2_oos']:.4f} | {m['hit_rate']*100:.2f}% | "
-            f"{m['var10_breach_rate']*100:.2f}% | {m['kupiec_p']:.4f} | {m['interval_score']:.6f} | "
-            f"{m['net_sharpe']:.3f} | {m['max_drawdown']*100:.2f}% | {m['turnover']:.4f} |"
-        )
-    gate = payload.get("moe_avg_gate_weights") or {}
-    if gate:
-        lines.extend(["", "## Regime-Gated MoE Average Expert Weights"])
-        for k, v in gate.items():
-            lines.append(f"- **{k}**: `{v*100:.2f}%`")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def _write_live_report_markdown(path: Path, payload: Dict[str, Any]) -> None:
-    lf = payload["live_forecast"]
-    lines = [
-        f"# Báo cáo Dự báo T+1 — FSE Engine ({payload['sentiment_source']})",
-        f"- **Ngày chốt dữ liệu (sau 14h45 ATC):** `{lf['as_of_date']}`",
-        f"- **Ngày giao dịch mục tiêu (T+1):** `{lf['target_date']}`",
-        f"- **Mô hình tổng hợp chính:** `{lf['model_used']}`",
-        "",
-        "## Tín hiệu Chính (FSE-RegimeMoE)",
-        f"- **Dự báo lợi suất ngành (`avg_return`):** `{lf['pred_avg_return']*100:+.3f}%`",
-        f"- **Dự báo chỉ số cảm xúc (`S_{{t+1}}`):** `{lf['pred_S_t']:+.4f}`",
-        f"- **Biên rủi ro đuôi Online Adaptive CQR VaR 10%:** `{lf['var_10']*100:.3f}%`",
-        f"- **Tỷ trọng phân bổ rổ ngân hàng khuyến nghị (`w_t`):** `{lf['portfolio_weight']*100:.1f}%`",
-        "",
-        "## Chi tiết từng Kiến trúc Thành phần",
-        "| Kiến trúc | Dự báo Lợi suất | VaR 10% | Tỷ trọng w_t | Trọng số cổng MoE |",
-        "| :--- | ---: | ---: | ---: | ---: |",
-    ]
-    gates = lf.get("regime_gate_weights", {})
-    for arch, m in payload.get("per_model_forecasts", {}).items():
-        g_str = f"{gates[arch]*100:.1f}%" if arch in gates else "-"
-        lines.append(
-            f"| **{arch}** | {m['pred_avg_return']*100:+.3f}% | {m['var_10']*100:.3f}% | "
-            f"{m['portfolio_weight']*100:.1f}% | {g_str} |"
-        )
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> int:
@@ -666,14 +646,14 @@ def main() -> int:
         default=str(ROOT / "data/processed/news_with_probs_strict_atc.parquet"),
     )
     parser.add_argument("--checkpoint-dir", default=str(ROOT / "checkpoints/latest"))
-    parser.add_argument("--output-dir", default=str(ROOT / "data/processed/ann_dynamics"))
+    parser.add_argument("--report-dir", default=str(ROOT / "report"))
     parser.add_argument("--seq-len", type=int, default=20)
     parser.add_argument("--train-window", type=int, default=500)
-    parser.add_argument("--step-size", type=int, default=15)
+    parser.add_argument("--step-size", type=int, default=30)
     parser.add_argument("--oos-days", type=int, default=400)
-    parser.add_argument("--n-ensemble", type=int, default=3)
-    parser.add_argument("--hidden-dim", type=int, default=64)
-    parser.add_argument("--max-epochs", type=int, default=40)
+    parser.add_argument("--n-ensemble", type=int, default=2)
+    parser.add_argument("--hidden-dim", type=int, default=32)
+    parser.add_argument("--max-epochs", type=int, default=25)
     parser.add_argument("--skip-walkforward", action="store_true")
     args = parser.parse_args()
 
@@ -698,7 +678,7 @@ def main() -> int:
             architectures=archs,
             sentiment_source=args.sentiment_source,
             checkpoint_dir=Path(args.checkpoint_dir),
-            output_dir=Path(args.output_dir),
+            report_dir=Path(args.report_dir),
             seq_len=args.seq_len,
             train_window=args.train_window,
             step_size=args.step_size,
@@ -709,9 +689,11 @@ def main() -> int:
             news_df=news_df,
             skip_walkforward=args.skip_walkforward,
         )
+        lf = res["live_forecast"]
         print(
-            f"[11_benchmark] TRAIN complete | models={archs} | "
-            f"overwritten checkpoints/latest | T+1 weight={res['live_forecast']['portfolio_weight']}"
+            f"[11_benchmark] TRAIN complete | models={archs} | report -> {args.report_dir} | "
+            f"T+1 ret={lf['pred_avg_return']*100:+.3f}% | VaR10={lf['var_10']*100:.3f}% | "
+            f"w_t={lf['portfolio_weight']*100:.1f}%"
         )
     else:
         res = run_predict_mode(
@@ -719,14 +701,14 @@ def main() -> int:
             architectures=archs,
             sentiment_source=args.sentiment_source,
             checkpoint_dir=Path(args.checkpoint_dir),
-            output_dir=Path(args.output_dir),
+            report_dir=Path(args.report_dir),
             news_df=news_df,
         )
         lf = res["live_forecast"]
         print(
             f"[11_benchmark] PREDICT complete | target={lf['target_date']} | "
             f"pred_ret={lf['pred_avg_return']*100:+.3f}% | VaR10={lf['var_10']*100:.3f}% | "
-            f"w_t={lf['portfolio_weight']*100:.1f}%"
+            f"w_t={lf['portfolio_weight']*100:.1f}% | report -> {args.report_dir}"
         )
     return 0
 

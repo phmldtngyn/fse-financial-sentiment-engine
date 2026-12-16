@@ -161,6 +161,16 @@ class CausalScalerState:
         z = (arr - mu) / sd
         return np.clip(z, -self.clip_value, self.clip_value)
 
+    def inverse_transform(self, Z: np.ndarray) -> np.ndarray:
+        arr = np.asarray(Z, dtype=np.float64)
+        mu = np.asarray(self.mean, dtype=np.float64)
+        sd = np.asarray(self.std, dtype=np.float64)
+        return arr * sd + mu
+
+    def inverse_transform_col(self, z_col: np.ndarray, col_idx: int) -> np.ndarray:
+        arr = np.asarray(z_col, dtype=np.float64)
+        return arr * float(self.std[col_idx]) + float(self.mean[col_idx])
+
     def to_dict(self) -> Dict[str, object]:
         return {
             "mean": self.mean,
@@ -756,37 +766,43 @@ if TORCH_AVAILABLE:
 
     def net_of_cost_multitask_loss(
         outputs: Dict[str, torch.Tensor],
-        y_points: torch.Tensor,
+        y_points_z: torch.Tensor,
+        y_ret_raw: torch.Tensor,
         tc_bps: float = 15.0,
         lambda_turnover: float = 0.25,
         point_weight: float = 1.0,
-        quantile_weight: float = 0.5,
+        quantile_weight: float = 0.6,
         portfolio_weight: float = 0.6,
     ) -> torch.Tensor:
-        """Unified multi-task loss: Huber Point + Pinball Quantiles + 1-Step Net-of-Cost Sharpe."""
-        points = outputs["points"]
-        quantiles = outputs["quantiles"]
+        """Unified multi-task loss in standardized target space + real Net-of-Cost Sharpe.
+
+        - Huber point loss & Pinball quantile loss operate in unit-variance z-space so
+          log_volume (~18.8) never drowns out avg_return (~0.015) or S_t (~0.3).
+        - 1-Step Net-of-Cost Differential Sharpe operates on real unscaled daily returns
+          (y_ret_raw) with exact 15 bps/side transaction cost.
+        """
+        points_z = outputs["points"]
+        quantiles_z = outputs["quantiles"]
         w_t = outputs["weight"]
 
-        # 1. Decoupled point loss (S_{t+1}, avg_return, log_volume)
-        loss_point = F.huber_loss(points, y_points, delta=0.5)
+        # 1. Decoupled point loss in z-space
+        loss_point = F.huber_loss(points_z, y_points_z, delta=1.0)
 
-        # 2. Pinball quantile loss on realized return (column 1 of y_points)
-        y_ret = y_points[:, 1:2]
-        q_loss = torch.tensor(0.0, device=points.device)
-        for idx, tau in enumerate(QUANTILE_LEVELS):
-            err = y_ret - quantiles[:, idx : idx + 1]
+        # 2. Pinball quantile loss on standardized return (column 1)
+        y_ret_z = y_points_z[:, 1:2]
+        q_loss = torch.tensor(0.0, device=points_z.device)
+        for idx_q, tau in enumerate(QUANTILE_LEVELS):
+            err = y_ret_z - quantiles_z[:, idx_q : idx_q + 1]
             q_loss = q_loss + torch.mean(torch.maximum(tau * err, (tau - 1.0) * err))
 
-        # 3. 1-Step Net-of-Cost Differential Sharpe + Turnover penalty
-        ret_1d = y_points[:, 1]
+        # 3. 1-Step Net-of-Cost Differential Sharpe + Turnover penalty (real returns)
         if w_t.numel() > 1:
             dw = torch.abs(w_t[1:] - w_t[:-1])
             dw_pad = torch.cat([torch.zeros(1, device=w_t.device), dw])
         else:
             dw_pad = torch.zeros_like(w_t)
         cost = (tc_bps / 10000.0) * dw_pad
-        net_ret = w_t * ret_1d - cost
+        net_ret = w_t * y_ret_raw - cost
         mean_r = torch.mean(net_ret)
         std_r = torch.sqrt(torch.var(net_ret, unbiased=False) + 1e-6)
         sharpe_loss = -(mean_r / std_r) + lambda_turnover * torch.mean(dw_pad)
@@ -797,6 +813,19 @@ if TORCH_AVAILABLE:
             + portfolio_weight * sharpe_loss
         )
 
+    def _fit_causal_return_shrinkage(
+        y_val_ret: np.ndarray,
+        pred_val_ret: np.ndarray,
+        train_mean_ret: float,
+    ) -> Dict[str, float]:
+        """Causal Validation Shrinkage preventing overconfident point return forecasts."""
+        p = np.asarray(pred_val_ret, dtype=np.float64) - float(train_mean_ret)
+        y = np.asarray(y_val_ret, dtype=np.float64) - float(train_mean_ret)
+        var_p = float(np.mean(p * p))
+        cov_py = float(np.mean(p * y))
+        alpha = float(np.clip(cov_py / (var_p + 1e-8), 0.05, 1.0)) if var_p > 1e-10 else 0.05
+        return {"alpha": alpha, "train_mean": float(train_mean_ret)}
+
     def train_single_ensemble(
         arch: str,
         X_train_seq: np.ndarray,
@@ -806,7 +835,7 @@ if TORCH_AVAILABLE:
         n_ensemble: int = 3,
         hidden_dim: int = 64,
         dropout: float = 0.25,
-        lr: float = 1e-3,
+        lr: float = 1.5e-3,
         weight_decay: float = 1e-4,
         max_epochs: int = 45,
         patience: int = 8,
@@ -814,19 +843,28 @@ if TORCH_AVAILABLE:
         lambda_turnover: float = 0.25,
         base_seed: int = 42,
         device: Optional[str] = None,
-    ) -> Tuple[List[nn.Module], OnlineAdaptiveCQR, Dict[str, float]]:
-        """Train an n_ensemble seed bundle + fit OnlineAdaptiveCQR on validation."""
+    ) -> Tuple[List[nn.Module], CausalScalerState, Dict[str, float], OnlineAdaptiveCQR, Dict[str, float]]:
+        """Train n_ensemble seeds with strictly causal Target Scaling + Validation Shrinkage + CQR."""
         _require_torch()
         dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         input_dim = int(X_train_seq.shape[-1])
 
+        # Strictly causal Target Scaler fitted ONLY on y_train
+        y_scaler = CausalScalerState.fit(y_train, TARGET_NAMES, clip_value=6.0)
+        y_tr_z_np = y_scaler.transform(y_train)
+        y_va_z_np = y_scaler.transform(y_val)
+
         x_tr = torch.tensor(X_train_seq, dtype=torch.float32, device=dev)
-        y_tr = torch.tensor(y_train, dtype=torch.float32, device=dev)
+        y_tr_z = torch.tensor(y_tr_z_np, dtype=torch.float32, device=dev)
+        y_tr_ret = torch.tensor(y_train[:, 1], dtype=torch.float32, device=dev)
+
         x_va = torch.tensor(X_val_seq, dtype=torch.float32, device=dev)
-        y_va = torch.tensor(y_val, dtype=torch.float32, device=dev)
+        y_va_z = torch.tensor(y_va_z_np, dtype=torch.float32, device=dev)
+        y_va_ret = torch.tensor(y_val[:, 1], dtype=torch.float32, device=dev)
 
         models: List[nn.Module] = []
         val_losses: List[float] = []
+        val_ret_accum = np.zeros(len(X_val_seq), dtype=np.float64)
         val_q10_accum = np.zeros(len(X_val_seq), dtype=np.float64)
 
         for seed_idx in range(n_ensemble):
@@ -848,7 +886,7 @@ if TORCH_AVAILABLE:
                 opt.zero_grad()
                 out = model(x_tr)
                 loss = net_of_cost_multitask_loss(
-                    out, y_tr, tc_bps=tc_bps, lambda_turnover=lambda_turnover
+                    out, y_tr_z, y_tr_ret, tc_bps=tc_bps, lambda_turnover=lambda_turnover
                 )
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
@@ -859,7 +897,7 @@ if TORCH_AVAILABLE:
                     val_out = model(x_va)
                     v_loss = float(
                         net_of_cost_multitask_loss(
-                            val_out, y_va, tc_bps=tc_bps, lambda_turnover=lambda_turnover
+                            val_out, y_va_z, y_va_ret, tc_bps=tc_bps, lambda_turnover=lambda_turnover
                         ).item()
                     )
                 if v_loss < best_loss - 1e-6:
@@ -876,26 +914,40 @@ if TORCH_AVAILABLE:
             model.eval()
             with torch.no_grad():
                 v_out = model(x_va)
-                val_q10_accum += v_out["quantiles"][:, 0].detach().cpu().numpy()
+                pts_real = y_scaler.inverse_transform(v_out["points"].detach().cpu().numpy())
+                q10_real = y_scaler.inverse_transform_col(
+                    v_out["quantiles"][:, 0].detach().cpu().numpy(), col_idx=1
+                )
+                val_ret_accum += pts_real[:, 1]
+                val_q10_accum += q10_real
 
             models.append(model.cpu())
             val_losses.append(best_loss)
 
+        val_ret_mean = val_ret_accum / max(1, n_ensemble)
         val_q10_mean = val_q10_accum / max(1, n_ensemble)
+        return_shrinkage = _fit_causal_return_shrinkage(
+            y_val_ret=y_val[:, 1],
+            pred_val_ret=val_ret_mean,
+            train_mean_ret=float(y_scaler.mean[1]),
+        )
         cqr = OnlineAdaptiveCQR(alpha_target=0.10, gamma=0.02).fit(y_val[:, 1], val_q10_mean)
         stats_info = {
             "val_loss_mean": float(np.mean(val_losses)),
             "cqr_offset_init": cqr.current_quantile_offset(),
+            "return_shrinkage_alpha": return_shrinkage["alpha"],
         }
-        return models, cqr, stats_info
+        return models, y_scaler, return_shrinkage, cqr, stats_info
 
     def predict_ensemble(
         models: Sequence[nn.Module],
         X_seq: np.ndarray,
+        y_scaler: Optional[CausalScalerState] = None,
+        return_shrinkage: Optional[Dict[str, float]] = None,
         cqr: Optional[OnlineAdaptiveCQR] = None,
         device: Optional[str] = None,
     ) -> Dict[str, np.ndarray]:
-        """Run ensemble inference and apply calibrated CQR/ACI VaR 10%."""
+        """Run ensemble inference, inverse-transform to real units, apply shrinkage & CQR."""
         _require_torch()
         dev = torch.device(device or "cpu")
         x_t = torch.tensor(X_seq, dtype=torch.float32, device=dev)
@@ -910,9 +962,30 @@ if TORCH_AVAILABLE:
                 q_list.append(out["quantiles"].detach().cpu().numpy())
                 w_list.append(out["weight"].detach().cpu().numpy())
 
-        points = np.mean(pts_list, axis=0)
-        quantiles = np.mean(q_list, axis=0)
+        points_raw = np.mean(pts_list, axis=0)
+        quantiles_raw = np.mean(q_list, axis=0)
         weight = np.clip(np.mean(w_list, axis=0), 0.0, 1.0)
+
+        if y_scaler is not None:
+            points = y_scaler.inverse_transform(points_raw)
+            quantiles = np.column_stack(
+                [
+                    y_scaler.inverse_transform_col(quantiles_raw[:, 0], col_idx=1),
+                    y_scaler.inverse_transform_col(quantiles_raw[:, 1], col_idx=1),
+                    y_scaler.inverse_transform_col(quantiles_raw[:, 2], col_idx=1),
+                ]
+            )
+        else:
+            points = points_raw.astype(np.float64)
+            quantiles = quantiles_raw.astype(np.float64)
+
+        if return_shrinkage is not None:
+            a = float(return_shrinkage.get("alpha", 1.0))
+            mu = float(return_shrinkage.get("train_mean", 0.0))
+            points[:, 1] = mu + a * (points[:, 1] - mu)
+
+        # Keep predicted return within realistic HOSE daily bounds [-0.07, +0.07]
+        points[:, 1] = np.clip(points[:, 1], -0.07, 0.07)
         var_10 = cqr.calibrate_lower_var(quantiles[:, 0]) if cqr is not None else quantiles[:, 0]
         return {
             "points": points,
@@ -933,26 +1006,27 @@ if TORCH_AVAILABLE:
         lambda_turnover: float = 0.25,
         seed: int = 42,
     ) -> Tuple[RegimeGatedMoE, OnlineAdaptiveCQR, Dict[str, float]]:
-        """Train RegimeGatedMoE on validation predictions to learn dynamic expert weights."""
+        """Train RegimeGatedMoE on validation predictions using scale-balanced target loss."""
         _require_torch()
         torch.manual_seed(seed)
         np.random.seed(seed)
 
         names = list(expert_names)
+        y_val_scaler = CausalScalerState.fit(y_val, TARGET_NAMES, clip_value=6.0)
+        y_val_z = torch.tensor(y_val_scaler.transform(y_val), dtype=torch.float32)
+        y_val_ret_raw = torch.tensor(y_val[:, 1], dtype=torch.float32)
+
         reg_t = torch.tensor(regime_val, dtype=torch.float32)
-        pts_t = torch.tensor(
-            np.stack([expert_preds_val[n]["points"] for n in names], axis=1),
-            dtype=torch.float32,
-        )
-        q_t = torch.tensor(
-            np.stack([expert_preds_val[n]["quantiles"] for n in names], axis=1),
-            dtype=torch.float32,
-        )
-        w_t = torch.tensor(
-            np.stack([expert_preds_val[n]["weight"] for n in names], axis=1),
-            dtype=torch.float32,
-        )
-        y_t = torch.tensor(y_val, dtype=torch.float32)
+        pts_real_np = np.stack([expert_preds_val[n]["points"] for n in names], axis=1)
+        q_real_np = np.stack([expert_preds_val[n]["quantiles"] for n in names], axis=1)
+        w_np = np.stack([expert_preds_val[n]["weight"] for n in names], axis=1)
+
+        # Standardize expert point & quantile predictions to match y_val_z scale
+        mu = np.asarray(y_val_scaler.mean, dtype=np.float64)
+        sd = np.asarray(y_val_scaler.std, dtype=np.float64)
+        pts_z_t = torch.tensor((pts_real_np - mu) / sd, dtype=torch.float32)
+        q_z_t = torch.tensor((q_real_np - mu[1]) / sd[1], dtype=torch.float32)
+        w_t = torch.tensor(w_np, dtype=torch.float32)
 
         moe = RegimeGatedMoE(regime_dim=int(regime_val.shape[-1]), num_experts=len(names))
         opt = torch.optim.AdamW(moe.parameters(), lr=lr, weight_decay=1e-3)
@@ -960,9 +1034,9 @@ if TORCH_AVAILABLE:
         for _ in range(epochs):
             moe.train()
             opt.zero_grad()
-            out = moe(reg_t, pts_t, q_t, w_t)
+            out = moe(reg_t, pts_z_t, q_z_t, w_t)
             base_loss = net_of_cost_multitask_loss(
-                out, y_t, tc_bps=tc_bps, lambda_turnover=lambda_turnover
+                out, y_val_z, y_val_ret_raw, tc_bps=tc_bps, lambda_turnover=lambda_turnover
             )
             pi = out["gate_weights"]
             entropy = -torch.mean(torch.sum(pi * torch.log(pi + 1e-8), dim=-1))
@@ -972,9 +1046,14 @@ if TORCH_AVAILABLE:
 
         moe.eval()
         with torch.no_grad():
-            final_out = moe(reg_t, pts_t, q_t, w_t)
-            mean_pi = final_out["gate_weights"].mean(dim=0).numpy()
-            q10_moe = final_out["quantiles"][:, 0].numpy()
+            final_real = moe(
+                reg_t,
+                torch.tensor(pts_real_np, dtype=torch.float32),
+                torch.tensor(q_real_np, dtype=torch.float32),
+                w_t,
+            )
+            mean_pi = final_real["gate_weights"].mean(dim=0).numpy()
+            q10_moe = final_real["quantiles"][:, 0].numpy()
 
         cqr = OnlineAdaptiveCQR(alpha_target=0.10, gamma=0.02).fit(y_val[:, 1], q10_moe)
         avg_gate = {name: float(mean_pi[i]) for i, name in enumerate(names)}
