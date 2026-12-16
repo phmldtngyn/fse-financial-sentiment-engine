@@ -22,6 +22,7 @@ import argparse
 import json
 import math
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -266,7 +267,10 @@ def run_train_mode(
         }
         y_oos_chunks: List[np.ndarray] = []
 
-        for cursor in range(oos_start, len(supervised), step_size):
+        fold_starts = list(range(oos_start, len(supervised), step_size))
+        total_folds = len(fold_starts)
+        for fold_idx, cursor in enumerate(fold_starts, 1):
+            t_fold = time.perf_counter()
             end_test = min(len(supervised), cursor + step_size)
             win_start = max(0, cursor - eff_win)
             tr_end = win_start + eff_tr
@@ -349,6 +353,12 @@ def run_train_mode(
             preds_store["moe"]["q90"].append(moe_q[:, 2])
             preds_store["moe"]["w"].append(moe_w)
             preds_store["moe"]["var_aci"].append(moe_var_aci)
+            elapsed = time.perf_counter() - t_fold
+            print(
+                f"[11_benchmark] Fold {fold_idx}/{total_folds} "
+                f"(rows {cursor}->{end_test}) done in {elapsed:.1f}s",
+                flush=True,
+            )
 
         y_oos = np.concatenate(y_oos_chunks)
         for name in list(architectures) + ["moe"]:
@@ -622,7 +632,7 @@ def _write_live_report_markdown(path: Path, payload: Dict[str, Any]) -> None:
         "",
         "## Tín hiệu Chính (FSE-RegimeMoE)",
         f"- **Dự báo lợi suất ngành (`avg_return`):** `{lf['pred_avg_return']*100:+.3f}%`",
-        f"- **Dự báo chỉ số cảm xúc (`S_{t+1}`):** `{lf['pred_S_t']:+.4f}`",
+        f"- **Dự báo chỉ số cảm xúc (`S_{{t+1}}`):** `{lf['pred_S_t']:+.4f}`",
         f"- **Biên rủi ro đuôi Online Adaptive CQR VaR 10%:** `{lf['var_10']*100:.3f}%`",
         f"- **Tỷ trọng phân bổ rổ ngân hàng khuyến nghị (`w_t`):** `{lf['portfolio_weight']*100:.1f}%`",
         "",
