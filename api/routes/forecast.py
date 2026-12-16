@@ -9,7 +9,7 @@ from typing import Literal, Optional
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 
-from api.schemas_v2 import (
+from api.forecast_schemas import (
     ANNLiveForecastResponse,
     DataHealthResponse,
     ExplainSentimentResponse,
